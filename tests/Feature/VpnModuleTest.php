@@ -1466,6 +1466,72 @@ class VpnModuleTest extends TestCase
         $this->post(self::PORTAL . '/vpn/app', ['pub' => $keys2['public']] + $q + ['site' => $site->id, 'device_name' => 'Again'])->assertStatus(422);
     }
 
+    public function test_the_android_app_signs_in_and_comes_back_through_its_own_link(): void
+    {
+        $w = $this->world();
+        $site = $this->onboard($w);
+        $this->grant($w['global'], $w['acme'], 'ann');
+        $keys = WireGuard::keyPair();
+        $q = ['state' => 'andr0id-abcdefghijklmnop', 'cb' => 'android', 'pub' => $keys['public'], 'name' => 'Pixel 9'];
+        auth()->logout();
+
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query($q))->assertRedirect('/vpn');
+        $this->staffSignIn('ann');
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query($q))->assertOk()->assertSee('Connect this phone')->assertSee('Pixel 9');
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query(['cb' => 'web'] + $q))->assertStatus(400); // no port, unknown callback
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query(['cb' => 'ios', 'name' => 'Ann iPhone'] + $q))->assertOk()->assertSee('Connect this phone')->assertSee('Ann iPhone');
+
+        $r = $this->post(self::PORTAL . '/vpn/app', $q + ['port' => 0, 'site' => $site->id, 'device_name' => 'Ann phone']);
+        $to = $r->headers->get('Location');
+        $this->assertStringStartsWith('cfbtelvpn://signin?', $to);
+        parse_str(parse_url($to, PHP_URL_QUERY), $cb);
+        $this->assertSame($q['state'], $cb['state']);
+        $this->assertSame($keys['public'], VpnDevice::where('name', 'Ann phone')->firstOrFail()->public_key);
+
+        auth()->logout();
+        $this->flushSession();
+        $t = $this->post(self::PORTAL . '/vpn/app/token', ['code' => $cb['code'], 'state' => $q['state']])->assertOk()->json();
+        $this->assertSame('Acme HQ', $t['office']);
+        $this->assertSame($site->server_public_key, $t['peer_public_key']);
+        $this->assertArrayNotHasKey('private_key', $t);
+    }
+
+    public function test_android_download_goes_to_the_newest_apk(): void
+    {
+        Http::fake(['api.github.com/repos/cfbtel/cfbtel-vpn-android/releases*' => Http::response([
+            ['tag_name' => 'v1.0.1', 'draft' => true, 'assets' => [['name' => 'CFBTEL-VPN-1.0.1.apk', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.1/CFBTEL-VPN-1.0.1.apk']]],
+            ['tag_name' => 'v1.0.0', 'draft' => false, 'assets' => [
+                ['name' => 'CFBTEL-VPN-1.0.0.apk.sha256', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk.sha256'],
+                ['name' => 'CFBTEL-VPN-1.0.0.apk', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk'],
+            ]],
+        ])]);
+
+        \App\Models\User::factory()->create(); // past first-run setup
+        $this->get('/vpn/download/android')->assertRedirect('https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk');
+        $this->get('/vpn/help')->assertSee('CFBTEL VPN for Android')->assertSee('Sign in to CFBTEL')->assertDontSee('Open Anyway');
+    }
+
+    public function test_android_download_falls_back_to_the_releases_page(): void
+    {
+        Http::fake(['api.github.com/*' => Http::response([], 500)]);
+        \App\Models\User::factory()->create();
+        $this->get('/vpn/download/android')->assertRedirect('https://github.com/cfbtel/cfbtel-vpn-android/releases');
+    }
+
+    public function test_staff_page_offers_the_app_for_the_visitors_system(): void
+    {
+        $w = $this->world();
+        $this->onboard($w);
+        $this->grant($w['global'], $w['acme'], 'ann');
+        $this->staffSignIn('ann');
+        $android = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'])->get(self::PORTAL . '/vpn')->assertOk();
+        $android->assertSee('Download for Android')->assertSee('Download for Mac')->assertSee('Download for Windows');
+        $this->assertMatchesRegularExpression('#class="btn" href="[^"]*/download/android"#', $android->getContent());
+        $mac = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15'])->get(self::PORTAL . '/vpn')->assertOk();
+        $this->assertMatchesRegularExpression('#class="btn" href="[^"]*/download/macos"#', $mac->getContent());
+        $this->assertMatchesRegularExpression('#class="btn secondary" href="[^"]*/download/android"#', $mac->getContent());
+    }
+
     public function test_wireguard_helpers(): void
     {
         $kp = WireGuard::keyPair();

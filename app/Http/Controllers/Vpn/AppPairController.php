@@ -14,13 +14,14 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 
 /**
- * "Sign in" in the CFBTEL VPN app (Windows and Mac):
+ * "Sign in" in the CFBTEL VPN app (Windows, Mac, Android and iPhone/iPad):
  *
- *  1. The app makes its own key pair, listens on 127.0.0.1:<port> and opens
- *     /vpn/app?state=…&port=…&pub=<its public key>&name=<computer name> in the browser.
+ *  1. The app makes its own key pair and opens /vpn/app?state=…&pub=<its public key>&name=<device name> in the
+ *     browser, with port=… (Windows and Mac: the app listens on 127.0.0.1:<port>) or cb=android / cb=ios (phones).
  *  2. The person signs in as usual (Microsoft 365 or email and password), picks the office and clicks Connect.
  *     The device is created with the app's public key: the private key never leaves the computer.
- *  3. The browser is sent to http://127.0.0.1:<port>/callback?code=…&state=…
+ *  3. The browser is sent back to the app: http://127.0.0.1:<port>/callback?code=…&state=… (Windows, Mac) or
+ *     cfbtelvpn://signin?code=…&state=… (Android, iPhone/iPad: opens the app).
  *  4. The app redeems the one-time code at POST /vpn/app/token for the tunnel settings and adds the tunnel.
  *
  * The code works once, for 5 minutes, and only with the state the app chose.
@@ -33,17 +34,29 @@ class AppPairController extends Controller
     {
     }
 
-    /** @return array{state: string, port: int, pub: string, name: string}|null */
+    /** @return array{state: string, port: int, cb: string, pub: string, name: string}|null */
     private function params(Request $request): ?array
     {
         $state = (string) $request->input('state', '');
-        $port = (int) $request->input('port', 0);
+        // Phone apps (Android, iPhone/iPad) have no local port: they come back through cfbtelvpn://signin.
+        $cb = in_array($request->input('cb'), ['android', 'ios'], true) ? (string) $request->input('cb') : '';
+        $port = $cb === '' ? (int) $request->input('port', 0) : 0;
         $pub = (string) $request->input('pub', '');
-        $name = WireGuard::cleanDeviceName(substr((string) $request->input('name', ''), 0, 32)) ?? 'Computer';
-        if (!preg_match('/^[A-Za-z0-9_-]{16,64}$/', $state) || $port < 1024 || $port > 65535 || !WireGuard::isKey($pub)) {
+        $name = WireGuard::cleanDeviceName(substr((string) $request->input('name', ''), 0, 32)) ?? ($cb !== '' ? 'Phone' : 'Computer');
+        if (!preg_match('/^[A-Za-z0-9_-]{16,64}$/', $state) || !WireGuard::isKey($pub)) {
             return null;
         }
-        return compact('state', 'port', 'pub', 'name');
+        if ($cb === '' && ($port < 1024 || $port > 65535)) {
+            return null;
+        }
+        return compact('state', 'port', 'cb', 'pub', 'name');
+    }
+
+    /** Where the browser goes back to the app with the one-time code. */
+    private static function callback(array $p, string $code): string
+    {
+        $q = http_build_query(['code' => $code, 'state' => $p['state']]);
+        return $p['cb'] !== '' ? "cfbtelvpn://signin?{$q}" : "http://127.0.0.1:{$p['port']}/callback?{$q}";
     }
 
     private function person(Request $request): ?VpnUser
@@ -61,7 +74,7 @@ class AppPairController extends Controller
     {
         $p = $this->params($request);
         if (!$p) {
-            return $this->message('Start from the app', 'Open CFBTEL VPN on your computer and click Sign in.', 400);
+            return $this->message('Start from the app', 'Open CFBTEL VPN on your computer or phone and tap Sign in.', 400);
         }
         $user = $this->person($request);
         if (!$user) {
@@ -107,10 +120,10 @@ class AppPairController extends Controller
                 'persistent_keepalive' => 25,
             ],
         ], self::CODE_TTL);
-        return redirect()->away("http://127.0.0.1:{$p['port']}/callback?" . http_build_query(['code' => $code, 'state' => $p['state']]));
+        return redirect()->away(self::callback($p, $code));
     }
 
-    /** Tunnel names (Windows and Mac apps): letters, numbers, = + . _ - ; at most 32 characters. */
+    /** Tunnel names (Windows and Mac apps; Android shows it as the office name): letters, numbers, = + . _ - ; at most 32 characters. */
     public static function tunnelName(string $office): string
     {
         $n = trim(preg_replace('/[^A-Za-z0-9=+._-]+/', '-', 'CFBTEL-' . $office), '-');

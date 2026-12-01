@@ -63,5 +63,8 @@ return [
     'vpn_macos' => [
         'repo' => env('VPN_MACOS_REPO', 'cfbtel/cfbtel-vpn-macos'),
     ],
+    'vpn_android' => [
+        'repo' => env('VPN_ANDROID_REPO', 'cfbtel/cfbtel-vpn-android'),
+    ],
 
 ];
