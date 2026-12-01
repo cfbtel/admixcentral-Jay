@@ -1530,6 +1530,20 @@ class VpnModuleTest extends TestCase
         $mac = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15'])->get(self::PORTAL . '/vpn')->assertOk();
         $this->assertMatchesRegularExpression('#class="btn" href="[^"]*/download/macos"#', $mac->getContent());
         $this->assertMatchesRegularExpression('#class="btn secondary" href="[^"]*/download/android"#', $mac->getContent());
+
+        // On a computer: a QR code for the Android app (its link is on the staff page's own address).
+        $link = VpnSettings::portalUrl('/vpn/download/android');
+        $mac->assertSee('On your phone')->assertSee('QR code to download CFBTEL VPN for Android')->assertSee($link);
+        $this->assertStringContainsString('<svg', $mac->getContent());
+        $android->assertDontSee('On your phone'); // already on the phone: the button is enough
+        $mac->assertDontSee('Get it for iPhone and iPad'); // not on the App Store yet
+        $this->get('/vpn/download/ios')->assertRedirect('/vpn/help');
+
+        // Once the App Store link is set, iPhone and iPad get a button and a QR code too.
+        config(['services.vpn_ios.app_store_url' => 'https://apps.apple.com/app/cfbtel-vpn/id1234567890']);
+        $pc = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36'])->get(self::PORTAL . '/vpn')->assertOk();
+        $pc->assertSee('Get it for iPhone and iPad')->assertSee('QR code to download CFBTEL VPN for iPhone and iPad')->assertSee(VpnSettings::portalUrl('/vpn/download/ios'));
+        $this->get('/vpn/download/ios')->assertRedirect('https://apps.apple.com/app/cfbtel-vpn/id1234567890');
     }
 
     public function test_wireguard_helpers(): void

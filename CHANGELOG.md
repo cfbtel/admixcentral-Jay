@@ -11,9 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **CFBTEL VPN for Android** on the staff VPN page: **Download for Android** (`/vpn/download/android`) sends people
   to the newest APK (`CFBTEL-VPN-x.apk`, Android 8.0 or later) from the `cfbtel/cfbtel-vpn-android` releases. The
   button matching the visitor's device (Windows, Mac or Android) is highlighted.
+- **On your phone**: on a computer, the staff page shows a QR code and a link for the phone app. Point the phone's
+  camera at it to download CFBTEL VPN for Android. The link is on the staff page's own address
+  (`/vpn/download/android`), so the code keeps working for every new version.
+- **iPhone and iPad, ready for the App Store**: `/vpn/download/ios` and a "Get it for iPhone and iPad" button and QR
+  code appear once `VPN_IOS_APP_URL` is set to the app's App Store page. Until then iPhone and iPad keep the
+  WireGuard app steps.
 - **Sign in from the Android app** (and the coming iPhone/iPad app): `/vpn/app` accepts `cb=android` or `cb=ios`
-  (no local port) and sends the browser back to the app with `cfbtelvpn://signin?code=…&state=…`. The rest is the same as on Windows and Mac: the phone makes its own
-  key, the one-time code works once, for 5 minutes, with the app's state. The page says "Connect this phone".
+  (no local port) and sends the browser back to the app with `cfbtelvpn://signin?code=…&state=…`. The rest is the
+  same as on Windows and Mac: the phone makes its own key, the one-time code works once, for 5 minutes, with the
+  app's state. The page says "Connect this phone".
 
 ### Changed — v0.22.0
 - The Android steps (Help and new device pages) now use CFBTEL VPN for Android with Sign in; the WireGuard app with

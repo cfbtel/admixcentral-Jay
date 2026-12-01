@@ -276,7 +276,27 @@ class PortalController extends Controller
             'mfaOn' => VpnMfa::enabled($user),
             'mfaRequired' => VpnMfa::required($user),
             'recoveryLeft' => count((array) ($user->mfa_recovery ?? [])),
+            'phoneApps' => self::phoneApps(),
         ], $status);
+    }
+
+    /**
+     * The phone apps on the staff page: a download link on the staff page's own address (so printed QR codes keep
+     * working when the app moves) and its QR code to scan from a computer screen. iPhone/iPad shows once its App
+     * Store link is set (services.vpn_ios.app_store_url).
+     *
+     * @return array<string, array{label: string, url: string, note: string, qr: string}>
+     */
+    public static function phoneApps(): array
+    {
+        $apps = ['android' => ['label' => 'Android', 'url' => VpnSettings::portalUrl('/vpn/download/android'), 'note' => 'Android 8.0 or later']];
+        if (IosAppController::appStoreUrl()) {
+            $apps['ios'] = ['label' => 'iPhone and iPad', 'url' => VpnSettings::portalUrl('/vpn/download/ios'), 'note' => 'From the App Store, iOS 16 or later'];
+        }
+        foreach ($apps as &$a) {
+            $a['qr'] = (new Writer(new ImageRenderer(new RendererStyle(180, 1), new SvgImageBackEnd())))->writeString($a['url']);
+        }
+        return $apps;
     }
 
     public function help()
