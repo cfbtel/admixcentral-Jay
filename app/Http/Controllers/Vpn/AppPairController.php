@@ -78,7 +78,9 @@ class AppPairController extends Controller
         }
         $user = $this->person($request);
         if (!$user) {
-            $request->session()->put('vpn_intended', '/vpn/app?' . http_build_query($p));
+            // Back to this page after sign-in, with only the parameters this kind of app sent (port or cb).
+            $back = $p['cb'] !== '' ? array_diff_key($p, ['port' => 1]) : array_diff_key($p, ['cb' => 1]);
+            $request->session()->put('vpn_intended', '/vpn/app?' . http_build_query($back));
             return redirect('/vpn');
         }
         $sites = $this->access->sitesFor($user);
