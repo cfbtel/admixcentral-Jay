@@ -7,6 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — v0.23.0
+- **High availability pairs** (Companies → company → **HA Pairs**): tell PFCentral which pfSense firewalls run as a
+  CARP pair. Pick a **primary** and one or more **secondaries**. **Check** shows each node's CARP VIPs and whether it
+  is MASTER or BACKUP, and its WireGuard tunnel. It warns when the WAN CARP VIPs differ, when there is no WAN CARP VIP,
+  when more than one node is MASTER, and when the nodes' WireGuard tunnels have **different keys**. Saving a pair
+  changes nothing on the firewalls.
+- **WireGuard VPN on an HA pair**: the pair is one VPN site.
+  - pfSense's XMLRPC config sync doesn't cover WireGuard, so PFCentral builds the **same tunnel on every node** itself:
+    the same private key, port, tunnel address and devices, plus the same rules, alias, DNS Resolver access and
+    outbound NAT.
+  - The WAN rule allows WireGuard on the **WAN CARP VIP**. VPN users' internet traffic is translated to the VIP, so it
+    keeps working after a failover.
+  - Devices connect to the VIP (or a DNS name pointing to it), so they always reach the active node. After a failover
+    they make a new handshake on their own, in about 15–25 seconds.
+- **Make this VPN highly available**: turns a VPN that already runs on the primary into an HA site.
+  - It keeps the primary's key, reads the tunnel key and each device's preshared key from the primary once, and copies
+    the tunnel and every device to the other nodes. Nobody has to set up their device again.
+  - A tunnel a secondary already has on the same port, with a different key and no devices, is given the shared key.
+- **Kept in sync**:
+  - Adding or removing a device changes every node.
+  - A node that's offline is marked **out of sync**, and the 15-minute sync catches it up: missing devices are added,
+    old ones removed, and a changed tunnel key on a secondary is put back.
+  - A changed key on the primary is flagged. **Sync now** on the VPN page checks and fixes everything at once.
+  - The VPN page lists the nodes and when each was last checked.
+- **Live VPN**: for HA pairs, the device panel shows which node the device is connected through. The page still
+  works while one node is down.
+- Changing a pair's primary moves its VPN site to the new primary. A new secondary gets the tunnel and devices at the
+  next sync.
+
+### Security — v0.23.0
+- For HA sites only, PFCentral keeps the tunnel's private key and each device's preshared key, encrypted with the
+  app key, so it can add devices to a node that was offline and rebuild a replaced node. Single-firewall sites keep
+  storing neither.
+- The keys are read from the primary once, through the API user PFCentral already uses (`wg show … private-key` and
+  `preshared-keys`), and never shown in the console.
+
 ### Added — v0.22.0
 - **CFBTEL VPN for Android** on the staff VPN page: **Download for Android** (`/vpn/download/android`) sends people
   to the newest APK (`CFBTEL-VPN-x.apk`, Android 8.0 or later) from the `cfbtel/cfbtel-vpn-android` releases. The

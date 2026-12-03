@@ -12,6 +12,8 @@ use App\Services\PfSenseApiService;
  *   api-v2-interfaces-get, api-v2-interface-post, api-v2-interface-apply-post,
  *   api-v2-firewall-aliases-get, -alias-post, -rule-post, -apply-post,
  *   api-v2-system-packages-get, api-v2-system-package-post (to install the WireGuard package when it's missing).
+ * HA pairs also use: api-v2-vpn-wireguard-tunnel-patch, api-v2-firewall-virtual_ips-get,
+ *   api-v2-firewall-nat-outbound-mapping-patch, api-v2-diagnostics-command_prompt-post (already used for live status).
  */
 class PfSenseWireGuardDriver implements WireGuardDriver
 {
@@ -176,17 +178,22 @@ class PfSenseWireGuardDriver implements WireGuardDriver
         $log[] = 'WireGuard enabled';
 
         $address = [['address' => $gateway, 'mask' => $bits, 'descr' => self::DESCR]];
+        $given = !empty($input['private_key']) ? (string) $input['private_key'] : null;
         $existing = collect($this->tunnels())->firstWhere('name', self::DESCR);
         if ($existing) {
             if ((int) $existing['listen_port'] !== (int) $input['listen_port'] || $this->rawPeers($existing['ref']) !== []) {
                 throw new VpnException("A \"" . self::DESCR . "\" tunnel ({$existing['ref']}, UDP {$existing['listen_port']}) already exists on this firewall. Use \"Adopt an existing tunnel\" instead.");
             }
-            // An earlier setup stopped part-way: finish it on the same tunnel.
-            $this->api->patch('/vpn/wireguard/tunnel', ['id' => $existing['id'], 'enabled' => true, 'addresses' => $address]);
-            $keys = null;
-            $log[] = "Tunnel {$existing['ref']} from the earlier attempt reused";
+            // An earlier setup stopped part-way (or, HA, this node had its own key): finish it on the same tunnel.
+            $patch = ['id' => $existing['id'], 'enabled' => true, 'addresses' => $address];
+            if ($given) {
+                $patch['privatekey'] = $given;
+            }
+            $this->api->patch('/vpn/wireguard/tunnel', $patch);
+            $keys = $given ? ['private' => $given, 'public' => WireGuard::publicKey($given)] : null;
+            $log[] = "Tunnel {$existing['ref']} from an earlier attempt reused" . ($given ? ' with the shared HA key' : '');
         } else {
-            $keys = WireGuard::keyPair();
+            $keys = $given ? ['private' => $given, 'public' => WireGuard::publicKey($given)] : WireGuard::keyPair();
             $this->api->post('/vpn/wireguard/tunnel', [
                 'enabled' => true,
                 'descr' => self::DESCR,
@@ -238,15 +245,13 @@ class PfSenseWireGuardDriver implements WireGuardDriver
         $vpn(['type' => 'pass', 'destination' => $input['lan'], 'descr' => "CFBTEL VPN: allow {$input['lan']} network"]);
         $vpn(['type' => 'block', 'destination' => self::ALIAS, 'descr' => 'CFBTEL VPN: block other private networks']);
         $vpn(['type' => 'pass', 'destination' => 'any', 'descr' => 'CFBTEL VPN: internet (full tunnel)']);
-        $rule([
-            'type' => 'pass', 'interface' => [$input['wan']], 'protocol' => 'udp', 'source' => 'any',
-            'destination' => "{$input['wan']}:ip", 'destination_port' => (string) $input['listen_port'],
-            'descr' => 'CFBTEL VPN: WireGuard',
-        ]);
+        $vip = !empty($input['vip']) ? (string) $input['vip'] : null;
+        $rule($this->wanRule($input['wan'], (int) $input['listen_port'], $vip));
         $log[] = "Firewall rules: {$added} added";
 
         // Internet for VPN users: automatic outbound NAT doesn't cover an unassigned tunnel's network.
-        $log[] = $this->ensureOutboundNat($input['wan'], $input['subnet'], (bool) $assigned);
+        // HA: always our own rule, translating to the CARP VIP so connections survive a failover.
+        $log[] = $this->ensureOutboundNat($input['wan'], $input['subnet'], (bool) $assigned, $vip);
         // DNS: let the VPN network ask the firewall's DNS Resolver.
         $log[] = $this->ensureDnsAccess($network, $bits);
 
@@ -256,31 +261,83 @@ class PfSenseWireGuardDriver implements WireGuardDriver
         return ['ref' => $tunnel['ref'], 'name' => self::DESCR, 'public_key' => $tunnel['public_key'] ?: ($keys['public'] ?? ''), 'gateway' => $gateway, 'log' => $log];
     }
 
-    private function ensureOutboundNat(string $wan, string $subnet, bool $assigned): string
+    /** The WAN rule letting devices reach WireGuard: the WAN address, or (HA) the WAN CARP VIP. */
+    private function wanRule(string $wan, int $port, ?string $vip): array
+    {
+        return [
+            'type' => 'pass', 'interface' => [$wan], 'protocol' => 'udp', 'source' => 'any',
+            'destination' => $vip ?: "{$wan}:ip", 'destination_port' => (string) $port,
+            'descr' => $vip ? 'CFBTEL VPN: WireGuard (CARP VIP)' : 'CFBTEL VPN: WireGuard',
+        ];
+    }
+
+    private function ensureOutboundNat(string $wan, string $subnet, bool $assigned, ?string $vip = null): string
     {
         $mode = (string) ($this->data($this->api->get('/firewall/nat/outbound/mode'))['mode'] ?? 'automatic');
         if ($mode === 'disabled') {
             return 'Outbound NAT is disabled on this firewall: VPN users will not reach the internet until it is set to Hybrid';
         }
-        if ($assigned && $mode === 'automatic') {
+        if ($assigned && $mode === 'automatic' && !$vip) {
             return 'Outbound NAT: automatic covers the VPN network';
         }
         $descr = 'CFBTEL VPN: outbound NAT';
-        $rules = array_column($this->data($this->api->get('/firewall/nat/outbound/mappings', ['limit' => 0])), 'descr');
+        $target = $vip ?: "{$wan}:ip";
+        $mine = collect($this->data($this->api->get('/firewall/nat/outbound/mappings', ['limit' => 0])))->firstWhere('descr', $descr);
         $note = '';
         if ($mode === 'automatic') {
             // Hybrid keeps every automatic rule and adds ours.
             $this->api->patch('/firewall/nat/outbound/mode', ['mode' => 'hybrid']);
             $note = 'switched from Automatic to Hybrid (automatic rules are kept), ';
         }
-        if (!in_array($descr, $rules, true)) {
-            $this->api->post('/firewall/nat/outbound/mapping', [
+        $to = $vip ? " to the CARP VIP {$vip}" : '';
+        if (!$mine) {
+            $this->api->post('/firewall/nat/outbound/mapping', array_merge([
                 'interface' => $wan, 'source' => $subnet, 'destination' => 'any',
-                'target' => "{$wan}:ip", 'descr' => $descr,
-            ]);
-            return "Outbound NAT: {$note}rule for {$subnet} added";
+                'target' => $target, 'descr' => $descr,
+            ], $vip ? ['target_subnet' => 32] : []));
+            return "Outbound NAT: {$note}rule for {$subnet}{$to} added";
         }
-        return "Outbound NAT: {$note}rule for {$subnet} already there";
+        if ($vip && (string) ($mine['target'] ?? '') !== $vip && isset($mine['id'])) {
+            $this->api->patch('/firewall/nat/outbound/mapping', ['id' => $mine['id'], 'target' => $vip, 'target_subnet' => 32]);
+            return "Outbound NAT: {$note}rule for {$subnet} now translates to the CARP VIP {$vip}";
+        }
+        return "Outbound NAT: {$note}rule for {$subnet}{$to} already there";
+    }
+
+    public function haRules(array $input): array
+    {
+        $log = [];
+        $have = array_column($this->data($this->api->get('/firewall/rules', ['limit' => 0])), 'descr');
+        $r = $this->wanRule($input['wan'], (int) $input['listen_port'], $input['vip']);
+        if (!in_array($r['descr'], $have, true)) {
+            $this->api->post('/firewall/rule', array_merge(['ipprotocol' => 'inet', 'statetype' => 'keep state'], $r));
+            $log[] = "WAN rule for WireGuard on the CARP VIP {$input['vip']} added";
+        }
+        $log[] = $this->ensureOutboundNat($input['wan'], $input['subnet'], false, $input['vip']);
+        $this->api->post('/firewall/apply', []);
+        return $log;
+    }
+
+    public function tunnelSecrets(string $tunnelRef): array
+    {
+        if (!preg_match('/^[A-Za-z0-9_.-]{1,32}$/', $tunnelRef)) {
+            throw new VpnException('Invalid tunnel name.');
+        }
+        $wg = 'env PATH=/usr/local/bin:/usr/bin:/bin wg show ' . $tunnelRef;
+        $res = $this->api->commandPrompt("{$wg} private-key; echo ---; {$wg} preshared-keys");
+        $output = $res['data']['output'] ?? '';
+        $output = is_array($output) ? implode("\n", $output) : (string) $output;
+        return WireGuard::parseSecrets($output);
+    }
+
+    public function setTunnelKey(string $tunnelRef, string $privateKey): void
+    {
+        $t = collect($this->tunnels())->firstWhere('ref', $tunnelRef);
+        if (!$t) {
+            throw new VpnException("Tunnel {$tunnelRef} wasn't found on this firewall.");
+        }
+        $this->api->patch('/vpn/wireguard/tunnel', ['id' => $t['id'], 'privatekey' => $privateKey]);
+        $this->api->post('/vpn/wireguard/apply', []);
     }
 
     private function ensureDnsAccess(string $network, int $bits): string

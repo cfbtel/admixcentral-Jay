@@ -24,6 +24,40 @@ final class WireGuard
         return ['private' => base64_encode($priv), 'public' => base64_encode($pub)];
     }
 
+    /** Public key for a base64 private key (clamped as WireGuard does). */
+    public static function publicKey(string $private): string
+    {
+        $priv = base64_decode($private, true);
+        if ($priv === false || strlen($priv) !== 32) {
+            throw new \InvalidArgumentException('Invalid WireGuard private key.');
+        }
+        $priv[0] = chr(ord($priv[0]) & 248);
+        $priv[31] = chr((ord($priv[31]) & 127) | 64);
+        return base64_encode(sodium_crypto_scalarmult_base($priv));
+    }
+
+    /**
+     * Output of "wg show <if> private-key; echo ---; wg show <if> preshared-keys".
+     *
+     * @return array{private_key: string, preshared: array<string, string>}
+     */
+    public static function parseSecrets(string $output): array
+    {
+        [$priv, $rest] = array_pad(explode('---', $output, 2), 2, '');
+        $priv = trim($priv);
+        if (!self::isKey($priv)) {
+            throw new VpnException('Couldn\'t read the tunnel\'s key from the firewall.');
+        }
+        $psk = [];
+        foreach (preg_split('/\R/', trim($rest)) as $line) {
+            $parts = preg_split('/\s+/', trim($line));
+            if (count($parts) === 2 && self::isKey($parts[0]) && self::isKey($parts[1])) {
+                $psk[$parts[0]] = $parts[1];
+            }
+        }
+        return ['private_key' => $priv, 'preshared' => $psk];
+    }
+
     public static function presharedKey(): string
     {
         return base64_encode(random_bytes(32));

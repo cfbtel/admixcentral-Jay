@@ -14,11 +14,15 @@ use App\Models\Vpn\VpnSite;
 use App\Models\Vpn\VpnUser;
 use App\Services\Vpn\Microsoft;
 use App\Services\Vpn\VpnAccess;
+use App\Models\HaCluster;
+use App\Models\HaClusterMember;
 use App\Services\Vpn\VpnException;
+use App\Services\Vpn\VpnHa;
 use App\Services\Vpn\VpnManager;
 use App\Services\Vpn\VpnSettings;
 use App\Services\Vpn\WireGuard;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 
 /**
@@ -88,6 +92,7 @@ class CompanyVpnController extends Controller
             'company' => $company,
             'vc' => $vc,
             'firewalls' => Firewall::where('company_id', $company->id)->orderBy('name')->get(),
+            'clusters' => HaCluster::with('members.firewall')->where('company_id', $company->id)->orderBy('name')->get(),
             'sites' => $sites,
             'accessGroups' => $accessGroups,
             'canMakeGroups' => VpnAccess::canMakeGroups($company->id),
@@ -556,7 +561,27 @@ class CompanyVpnController extends Controller
     {
         $this->authorizeManage($request, $company);
         abort_unless((int) $firewall->company_id === (int) $company->id, 404);
+        if ($m = HaClusterMember::where('firewall_id', $firewall->id)->first()) {
+            return $this->enableCluster($request, $company, HaCluster::findOrFail($m->ha_cluster_id));
+        }
         $site = VpnSite::firstOrCreate(['firewall_id' => $firewall->id], ['company_id' => $company->id, 'status' => 'pending']);
+        return redirect()->route('vpn.site', [$company, $site]);
+    }
+
+    /**
+     * VPN on an HA pair: one site on the primary, the same tunnel on every node. A primary that already runs the VPN
+     * on its own keeps its site; "Make this VPN highly available" on its page copies it to the other nodes.
+     */
+    public function enableCluster(Request $request, Company $company, HaCluster $cluster)
+    {
+        $this->authorizeManage($request, $company);
+        abort_unless((int) $cluster->company_id === (int) $company->id, 404);
+        $primary = $cluster->load('members.firewall')->primaryFirewall();
+        abort_unless($primary, 404);
+        $site = VpnSite::firstOrCreate(['firewall_id' => $primary->id], ['company_id' => $company->id, 'status' => 'pending', 'ha_cluster_id' => $cluster->id]);
+        if (!$site->isReady() && !$site->isHa()) {
+            $site->update(['ha_cluster_id' => $cluster->id]);
+        }
         return redirect()->route('vpn.site', [$company, $site]);
     }
 
@@ -566,10 +591,44 @@ class CompanyVpnController extends Controller
         return $site->load('firewall');
     }
 
+    /** The HA pair a site belongs to, or the pair whose primary runs this (single) site. */
+    private function clusterFor(VpnSite $site): ?HaCluster
+    {
+        if ($site->ha_cluster_id) {
+            return HaCluster::with('members.firewall')->find($site->ha_cluster_id);
+        }
+        $m = HaClusterMember::where('firewall_id', $site->firewall_id)->where('role', HaClusterMember::PRIMARY)->first();
+        return $m ? HaCluster::with('members.firewall')->find($m->ha_cluster_id) : null;
+    }
+
     public function site(Request $request, Company $company, VpnSite $site)
     {
         $site = $this->siteOf($company, $site);
         $data = ['company' => $company, 'site' => $site, 'interfaces' => null, 'tunnels' => null, 'readError' => null, 'suggestedSubnet' => '10.0.70.0/24', 'suggestedHost' => parse_url((string) $site->firewall->url, PHP_URL_HOST) ?: '', 'canManage' => $this->canManage($request, $company), 'log' => session('vpn_log')];
+        $cluster = $this->clusterFor($site);
+        $data['cluster'] = $cluster;
+        $data['nodes'] = $site->isHa() ? VpnHa::nodes($site) : collect();
+        $data['carpVips'] = [];
+        // HA setup, or copying a single site to the pair: the WAN CARP VIPs and the interfaces to pick from.
+        $data['needsHaCopy'] = $cluster && $site->isReady() && !$site->tunnel_private_key;
+        if ($cluster && (!$site->isReady() || $data['needsHaCopy'])) {
+            try {
+                $data['carpVips'] = collect(VpnHa::carpVips($site->firewall))->values()->all();
+            } catch (\Throwable $e) {
+                $data['readError'] = 'Couldn\'t read the CARP virtual IPs: ' . $e->getMessage();
+            }
+            $wanVip = collect($data['carpVips'])->firstWhere('interface', 'wan')['address'] ?? null;
+            if ($wanVip) {
+                $data['suggestedHost'] = $wanVip;
+            }
+        }
+        if ($data['needsHaCopy']) {
+            try {
+                $data['interfaces'] = $this->vpn->driver($site)->interfaces();
+            } catch (\Throwable $e) {
+                $data['readError'] = $e->getMessage();
+            }
+        }
         if (!$site->isReady()) {
             try {
                 $driver = $this->vpn->driver($site);
@@ -584,7 +643,7 @@ class CompanyVpnController extends Controller
                     }
                 }
                 $wan = collect($data['interfaces'])->firstWhere('id', 'wan')['ipaddr'] ?? null;
-                if ($wan && filter_var($wan, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                if (!$data['carpVips'] && $wan && filter_var($wan, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
                     $data['suggestedHost'] = $wan;
                 }
             } catch (\Throwable $e) {
@@ -604,7 +663,8 @@ class CompanyVpnController extends Controller
             'port' => ['required', 'integer', 'between:1024,65535'],
             'subnet' => ['required', 'string', 'max:20'],
             'endpoint_host' => ['required', 'regex:/^[A-Za-z0-9.-]{1,120}$/'],
-        ]);
+            'vip' => [$site->isHa() ? 'required' : 'nullable', 'ipv4'],
+        ], ['vip.required' => 'Pick the WAN CARP VIP devices connect to.']);
         // Installing pfSense's WireGuard package can take a few minutes: finish even if the browser gives up.
         @set_time_limit(600);
         ignore_user_abort(true);
@@ -619,7 +679,15 @@ class CompanyVpnController extends Controller
                 return redirect()->route('vpn.site', [$company, $site])->withInput()
                     ->with('error', "UDP {$v['port']} is already used by tunnel {$what} on this firewall. Use \"Adopt an existing tunnel\" below to use it, or choose another port. Nothing was changed.");
             }
-            $r = $driver->setup(['listen_port' => (int) $v['port'], 'subnet' => $v['subnet'], 'lan' => $v['lan'], 'wan' => $v['wan']]);
+            $input = ['listen_port' => (int) $v['port'], 'subnet' => $v['subnet'], 'lan' => $v['lan'], 'wan' => $v['wan']];
+            if ($site->isHa()) {
+                if (!collect(VpnHa::carpVips($site->firewall))->contains('address', $v['vip'])) {
+                    throw new VpnException("{$v['vip']} isn't a CARP VIP on {$site->firewall->name}.");
+                }
+                // The same key on every node: PFCentral makes it and keeps it (encrypted) to build the other nodes.
+                $input += ['private_key' => WireGuard::keyPair()['private'], 'vip' => $v['vip']];
+            }
+            $r = $driver->setup($input);
         } catch (\Throwable $e) {
             $site->update(['status' => 'error', 'last_error' => $e->getMessage()]);
             return redirect()->route('vpn.site', [$company, $site])->with('error', 'Setup stopped: ' . $e->getMessage());
@@ -627,9 +695,23 @@ class CompanyVpnController extends Controller
         $site->update([
             'status' => 'ready', 'tunnel' => $r['ref'], 'tunnel_name' => $r['name'], 'server_public_key' => $r['public_key'],
             'subnet' => $v['subnet'], 'endpoint' => "{$v['endpoint_host']}:{$v['port']}", 'dns' => $r['gateway'] ?: WireGuard::firstHost($v['subnet']), 'last_error' => null,
-        ]);
-        VpnAuditLog::record($company->id, $this->actor($request), "wireguard_created {$site->firewall->name} {$r['name']} {$v['subnet']}");
-        return redirect()->route('vpn.site', [$company, $site])->with('success', 'WireGuard is ready on this firewall.')->with('vpn_log', $r['log']);
+        ] + ($site->isHa() ? ['tunnel_private_key' => $input['private_key'], 'lan_if' => $v['lan'], 'wan_if' => $v['wan'], 'listen_port' => (int) $v['port'], 'carp_vip' => $v['vip']] : []));
+        $log = array_map(fn ($l) => $site->isHa() ? "{$site->firewall->name}: {$l}" : $l, $r['log']);
+        $msg = 'WireGuard is ready on this firewall.';
+        if ($site->isHa()) {
+            $site->load('firewall');
+            $errors = [];
+            foreach (VpnHa::nodes($site) as $node) {
+                try {
+                    $log = array_merge($log, VpnHa::syncNode($site, $node));
+                } catch (\Throwable $e) {
+                    $errors[] = "{$node->firewall->name}: {$e->getMessage()}";
+                }
+            }
+            $msg = $errors ? 'WireGuard is ready on the primary, but not on every node yet: ' . implode(' ', $errors) . ' Fix that, then use "Sync now".' : 'WireGuard is ready on every node of the pair, with the same key.';
+        }
+        VpnAuditLog::record($company->id, $this->actor($request), "wireguard_created {$site->firewall->name} {$r['name']} {$v['subnet']}" . ($site->isHa() ? ' (HA)' : ''));
+        return redirect()->route('vpn.site', [$company, $site])->with(str_contains($msg, 'not on every node') ? 'warning' : 'success', $msg)->with('vpn_log', $log);
     }
 
     public function adopt(Request $request, Company $company, VpnSite $site)
@@ -654,6 +736,55 @@ class CompanyVpnController extends Controller
         $site->update(['status' => 'ready', 'tunnel' => $t['ref'], 'tunnel_name' => $t['name'], 'server_public_key' => $t['public_key'], 'subnet' => $v['subnet'], 'endpoint' => $v['endpoint'], 'dns' => $v['dns'], 'last_error' => null]);
         VpnAuditLog::record($company->id, $this->actor($request), "wireguard_adopted {$site->firewall->name} {$t['name']} {$v['subnet']}");
         return redirect()->route('vpn.site', [$company, $site])->with('success', 'Tunnel adopted. People with VPN access can add devices now.');
+    }
+
+    /** Copy a working VPN site to the other nodes of its HA pair (keeps the primary's key, so devices keep working). */
+    public function makeHa(Request $request, Company $company, VpnSite $site)
+    {
+        $this->authorizeManage($request, $company);
+        $site = $this->siteOf($company, $site);
+        $cluster = $this->clusterFor($site);
+        abort_unless($cluster && $site->isReady(), 404);
+        $v = $request->validate([
+            'lan' => ['required', 'regex:/^[a-z0-9_]{1,20}$/i'],
+            'wan' => ['required', 'regex:/^[a-z0-9_]{1,20}$/i'],
+            'vip' => ['required', 'ipv4'],
+        ], ['vip.required' => 'Pick the WAN CARP VIP devices connect to.']);
+        @set_time_limit(600);
+        ignore_user_abort(true);
+        try {
+            if (!collect(VpnHa::carpVips($site->firewall))->contains('address', $v['vip'])) {
+                throw new VpnException("{$v['vip']} isn't a CARP VIP on {$site->firewall->name}.");
+            }
+            $r = Cache::lock("vpn_site:{$site->id}", 600)->block(60, fn () => VpnHa::convert($site, $cluster, $v, $this->actor($request)));
+        } catch (\Throwable $e) {
+            return redirect()->route('vpn.site', [$company, $site])->with('error', 'Couldn\'t make it highly available: ' . $e->getMessage());
+        }
+        $host = explode(':', (string) $site->endpoint)[0];
+        $note = $host === $v['vip'] ? '' : " Devices connect to {$site->endpoint}: make sure {$host} points to the CARP VIP {$v['vip']} (or change the endpoint below; devices set up before then keep the old one until they're added again).";
+        return redirect()->route('vpn.site', [$company, $site])
+            ->with($r['errors'] ? 'warning' : 'success', ($r['errors'] ? 'Copied to some nodes only: ' . implode(' ', $r['errors']) . ' Fix that, then use "Sync now".' : 'The VPN now runs on every node of the pair with the same key and devices.') . $note)
+            ->with('vpn_log', $r['log']);
+    }
+
+    /** Check every node of an HA site now and fix what differs (also puts the shared key back on the primary). */
+    public function haSync(Request $request, Company $company, VpnSite $site)
+    {
+        $this->authorizeManage($request, $company);
+        $site = $this->siteOf($company, $site);
+        abort_unless($site->isHa() && $site->isReady(), 404);
+        try {
+            $log = Cache::lock("vpn_site:{$site->id}", 600)->block(60, function () use ($site) {
+                $log = array_filter([VpnHa::repairPrimary($site)]);
+                return array_merge($log, VpnHa::syncSite($site));
+            });
+        } catch (\Throwable $e) {
+            return back()->with('error', 'Sync stopped: ' . $e->getMessage());
+        }
+        $bad = VpnHa::nodes($site)->reject->isReady();
+        VpnAuditLog::record($company->id, $this->actor($request), "ha_sync {$site->firewall->name}");
+        return back()->with($bad->isEmpty() ? 'success' : 'warning', $bad->isEmpty() ? 'Every node has the same tunnel, key and devices.' : 'Not every node is in sync: ' . $bad->map(fn ($n) => "{$n->firewall->name}: {$n->last_error}")->join(' '))
+            ->with('vpn_log', $log ?: ['Nothing needed changing']);
     }
 
     public function settings(Request $request, Company $company, VpnSite $site)
@@ -706,6 +837,7 @@ class CompanyVpnController extends Controller
         $name = $site->firewall->name;
         $site->delete();
         VpnAuditLog::record($company->id, $this->actor($request), "site_removed {$name}" . ($stale->isNotEmpty() ? " ({$stale->count()} switched-off device(s) cleared)" : ''));
-        return redirect()->route('vpn.company', $company)->with($leftover ? 'warning' : 'success', "VPN turned off for {$name} in PFCentral. The WireGuard tunnel on the firewall was left as it is." . $leftover);
+        $what = $site->isHa() ? 'The WireGuard tunnels on the nodes were left as they are.' : 'The WireGuard tunnel on the firewall was left as it is.';
+        return redirect()->route('vpn.company', $company)->with($leftover ? 'warning' : 'success', "VPN turned off for {$name} in PFCentral. {$what}" . $leftover);
     }
 }

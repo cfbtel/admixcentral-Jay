@@ -202,4 +202,21 @@ class OpnSenseWireGuardDriver implements WireGuardDriver
         }
         return $n;
     }
+
+    private const HA_ONLY_PFSENSE = 'High availability for the VPN is available for pfSense firewalls only.';
+
+    public function tunnelSecrets(string $tunnelRef): array
+    {
+        throw new VpnException(self::HA_ONLY_PFSENSE);
+    }
+
+    public function setTunnelKey(string $tunnelRef, string $privateKey): void
+    {
+        throw new VpnException(self::HA_ONLY_PFSENSE);
+    }
+
+    public function haRules(array $input): array
+    {
+        throw new VpnException(self::HA_ONLY_PFSENSE);
+    }
 }

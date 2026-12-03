@@ -69,22 +69,37 @@ class VpnLive
             return ['ok' => false, 'error' => $down, 't' => microtime(true), 'peers' => []];
         }
         return Cache::remember("vpn_live:{$site->id}", self::CACHE_SECONDS, function () use ($site, $downKey) {
-            try {
-                $rows = VpnManager::driverFor($site->firewall)->status($site->tunnel);
-            } catch (\Throwable $e) {
-                Log::notice('VPN live: firewall status failed', ['site' => $site->id, 'error' => $e->getMessage()]);
+            // HA: every node runs the same tunnel; a device is on whichever node answered its latest handshake.
+            $sources = [[$site->firewall, $site->tunnel]];
+            foreach ($site->isHa() ? VpnHa::nodes($site)->filter(fn ($n) => $n->tunnel) : [] as $node) {
+                $sources[] = [$node->firewall, $node->tunnel];
+            }
+            $byKey = [];
+            $answered = 0;
+            foreach ($sources as [$fw, $tunnel]) {
+                try {
+                    $rows = VpnManager::driverFor($fw)->status($tunnel);
+                    $answered++;
+                } catch (\Throwable $e) {
+                    Log::notice('VPN live: firewall status failed', ['site' => $site->id, 'firewall' => $fw->id, 'error' => $e->getMessage()]);
+                    continue;
+                }
+                foreach ($rows as $r) {
+                    if (!isset($byKey[$r['public_key']]) || $r['handshake'] > $byKey[$r['public_key']]['handshake']) {
+                        $byKey[$r['public_key']] = $r + ['node' => $fw->name];
+                    }
+                }
+            }
+            if ($answered === 0) {
                 $msg = 'The firewall didn\'t answer';
                 Cache::put($downKey, $msg, self::DOWN_SECONDS);
                 return ['ok' => false, 'error' => $msg, 't' => microtime(true), 'peers' => []];
             }
-            $byKey = [];
-            foreach ($rows as $r) {
-                $byKey[$r['public_key']] = $r;
-            }
             $peers = [];
             foreach (VpnDevice::where('vpn_site_id', $site->id)->whereNull('revoked_at')->get(['id', 'public_key']) as $d) {
                 if ($r = $byKey[$d->public_key] ?? null) {
-                    $peers[$d->id] = ['hs' => $r['handshake'], 'ep' => self::endpointIp($r['endpoint']), 'rx' => $r['rx'], 'tx' => $r['tx']];
+                    $peers[$d->id] = ['hs' => $r['handshake'], 'ep' => self::endpointIp($r['endpoint']), 'rx' => $r['rx'], 'tx' => $r['tx']]
+                        + (count($sources) > 1 && $r['handshake'] > 0 ? ['node' => $r['node']] : []);
                 }
             }
             return ['ok' => true, 'error' => null, 't' => microtime(true), 'peers' => $peers];

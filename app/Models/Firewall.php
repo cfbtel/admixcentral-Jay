@@ -91,6 +91,12 @@ class Firewall extends Model
     /**
      * Get all device connections for this firewall.
      */
+    /** Membership in a high availability pair, if any. */
+    public function haMember()
+    {
+        return $this->hasOne(HaClusterMember::class);
+    }
+
     public function deviceConnections()
     {
         return $this->hasMany(DeviceConnection::class);

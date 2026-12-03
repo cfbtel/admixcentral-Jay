@@ -110,7 +110,7 @@ window.vpnLive = function (cfg) {
                 if (d.ok && d.t !== st.t) {
                     for (const [devId, p] of Object.entries(d.peers)) {
                         const prev = this.live[devId];
-                        const row = { hs: p.hs, ep: p.ep, rx: p.rx, tx: p.tx, t: d.t, down: null, up: null, hist: prev ? prev.hist : [] };
+                        const row = { hs: p.hs, ep: p.ep, rx: p.rx, tx: p.tx, node: p.node || null, t: d.t, down: null, up: null, hist: prev ? prev.hist : [] };
                         if (prev && d.t > prev.t && p.rx >= prev.rx && p.tx >= prev.tx) {
                             const dt = d.t - prev.t;
                             row.down = (p.tx - prev.tx) * 8 / dt;   // firewall → person
@@ -615,6 +615,8 @@ window.vpnLive = function (cfg) {
                                 <dt class="text-gray-500 dark:text-gray-400">Company</dt>
                                 <dd><a class="text-brand-700 hover:underline dark:text-brand-300" :href="drawer.data?.company.url || '#'" x-text="drawer.row.company.name"></a></dd>
                                 <dt class="text-gray-500 dark:text-gray-400">Firewall</dt><dd class="text-gray-900 dark:text-gray-100" x-text="drawer.row.firewall"></dd>
+                                <template x-if="live[drawer.id]?.node"><dt class="text-gray-500 dark:text-gray-400">HA node</dt></template>
+                                <template x-if="live[drawer.id]?.node"><dd class="text-gray-900 dark:text-gray-100" x-text="'Connected through ' + live[drawer.id].node"></dd></template>
                                 <dt class="text-gray-500 dark:text-gray-400">VPN address</dt><dd class="font-mono tabular-nums text-gray-900 dark:text-gray-100" x-text="drawer.row.address"></dd>
                                 <dt class="text-gray-500 dark:text-gray-400">Connecting from</dt><dd class="font-mono tabular-nums text-gray-900 dark:text-gray-100" x-text="live[drawer.id]?.ep || '—'"></dd>
                                 <dt class="text-gray-500 dark:text-gray-400">Total</dt>

@@ -41,6 +41,22 @@ class VpnManager
         return self::driverFor($site->firewall);
     }
 
+    /**
+     * Remove peers from the site's firewall (throws if it can't be reached) and, for an HA site, from every other node
+     * (a node that fails is marked out of sync and the sync removes them later).
+     */
+    private function removeFromFirewalls(VpnSite $site, array $publicKeys): int
+    {
+        if (!$site->tunnel || !$publicKeys) {
+            return 0;
+        }
+        $n = $this->driver($site)->removePeers($site->tunnel, $publicKeys);
+        if ($site->isHa()) {
+            VpnHa::removePeers($site, $publicKeys);
+        }
+        return $n;
+    }
+
     /** One change at a time per firewall, so two people are never given the same address. */
     private function locked(VpnSite $site, \Closure $fn): mixed
     {
@@ -85,19 +101,27 @@ class VpnManager
             }
             $keys = $publicKey !== null ? ['public' => $publicKey, 'private' => null] : WireGuard::keyPair();
             $psk = WireGuard::presharedKey();
-            $device = VpnDevice::create(['vpn_user_id' => $user->id, 'vpn_site_id' => $site->id, 'name' => $name, 'public_key' => $keys['public'], 'address' => $address]);
+            $device = VpnDevice::create([
+                'vpn_user_id' => $user->id, 'vpn_site_id' => $site->id, 'name' => $name, 'public_key' => $keys['public'], 'address' => $address,
+                // HA: kept (encrypted) so the peer can be added to a node that's offline now, or rebuilt later.
+                'preshared_key' => $site->isHa() ? $psk : null,
+            ]);
+            $peer = [
+                'name' => $device->peerName(),
+                'public_key' => $keys['public'],
+                'preshared_key' => $psk,
+                'address' => $address,
+                'label' => "{$user->upn} {$name}",
+            ];
             try {
-                $driver->addPeer($site->tunnel, [
-                    'name' => $device->peerName(),
-                    'public_key' => $keys['public'],
-                    'preshared_key' => $psk,
-                    'address' => $address,
-                    'label' => "{$user->upn} {$name}",
-                ]);
+                $driver->addPeer($site->tunnel, $peer);
             } catch (\Throwable $e) {
                 $device->delete();
                 Log::error('VPN: adding a peer failed', ['site' => $site->id, 'error' => $e->getMessage()]);
                 throw new VpnException('The office firewall didn\'t accept the new device. Try again shortly.', 0, $e);
+            }
+            if ($site->isHa()) {
+                VpnHa::addPeer($site, $peer);
             }
             VpnAuditLog::record($site->company_id, $user->upn, "device_added {$name} @ {$site->firewall->name} ({$address})");
             $config = $keys['private'] === null ? null : WireGuard::clientConfig($site->only(['dns', 'server_public_key', 'allowed_ips', 'endpoint']), [
@@ -116,9 +140,7 @@ class VpnManager
         $device->update(['revoked_at' => $device->revoked_at ?? now()]);
         $site = $device->site()->with('firewall')->first();
         $this->locked($site, function () use ($device, $site) {
-            if ($site->tunnel) {
-                $this->driver($site)->removePeers($site->tunnel, [$device->public_key]);
-            }
+            $this->removeFromFirewalls($site, [$device->public_key]);
             $device->delete();
         });
         VpnAuditLog::record($site->company_id, $actor, "device_removed {$device->name} @ {$site->firewall->name}");
@@ -136,7 +158,7 @@ class VpnManager
             return 0;
         }
         return $this->locked($site, function () use ($site, $keys) {
-            $n = $site->tunnel ? $this->driver($site)->removePeers($site->tunnel, $keys) : 0;
+            $n = $this->removeFromFirewalls($site, $keys);
             VpnDevice::where('vpn_site_id', $site->id)->whereNotNull('revoked_at')->delete();
             return $n;
         });
@@ -159,9 +181,7 @@ class VpnManager
             $site = $siteDevices->first()->site;
             try {
                 $this->locked($site, function () use ($site, $siteDevices, &$removed) {
-                    if ($site->tunnel) {
-                        $this->driver($site)->removePeers($site->tunnel, $siteDevices->pluck('public_key')->all());
-                    }
+                    $this->removeFromFirewalls($site, $siteDevices->pluck('public_key')->all());
                     VpnDevice::whereIn('id', $siteDevices->pluck('id'))->delete();
                     $removed += $siteDevices->count();
                 });
@@ -198,9 +218,7 @@ class VpnManager
             $site = $siteDevices->first()->site;
             try {
                 $this->locked($site, function () use ($site, $siteDevices, &$removed) {
-                    if ($site->tunnel) {
-                        $this->driver($site)->removePeers($site->tunnel, $siteDevices->pluck('public_key')->all());
-                    }
+                    $this->removeFromFirewalls($site, $siteDevices->pluck('public_key')->all());
                     VpnDevice::whereIn('id', $siteDevices->pluck('id'))->delete();
                     $removed += $siteDevices->count();
                 });
@@ -308,6 +326,10 @@ class VpnManager
                         ->pluck('public_key')->all();
                     $n = $doomed ? $driver->removePeers($site->tunnel, $doomed) : 0;
                     VpnDevice::where('vpn_site_id', $site->id)->whereNotNull('revoked_at')->delete();
+                    if ($site->isHa()) {
+                        // Every other node: same tunnel key, the same devices, nothing else.
+                        VpnHa::syncSite($site);
+                    }
                     return $n;
                 });
             } catch (\Throwable $e) {

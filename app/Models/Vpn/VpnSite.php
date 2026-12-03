@@ -13,7 +13,10 @@ class VpnSite extends Model
     protected $fillable = [
         'company_id', 'firewall_id', 'status', 'tunnel', 'tunnel_name', 'server_public_key',
         'subnet', 'endpoint', 'dns', 'allowed_ips', 'last_error', 'access_group_id', 'access_group_name',
+        'ha_cluster_id', 'tunnel_private_key', 'lan_if', 'wan_if', 'listen_port', 'carp_vip',
     ];
+    protected $hidden = ['tunnel_private_key'];
+    protected $casts = ['tunnel_private_key' => 'encrypted', 'listen_port' => 'integer'];
 
     public function company()
     {
@@ -28,6 +31,22 @@ class VpnSite extends Model
     public function devices()
     {
         return $this->hasMany(VpnDevice::class);
+    }
+
+    public function haCluster()
+    {
+        return $this->belongsTo(\App\Models\HaCluster::class);
+    }
+
+    /** Secondary nodes of an HA site (empty for a single firewall). */
+    public function nodes()
+    {
+        return $this->hasMany(VpnSiteNode::class);
+    }
+
+    public function isHa(): bool
+    {
+        return $this->ha_cluster_id !== null;
     }
 
     public function isReady(): bool

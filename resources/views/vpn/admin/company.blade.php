@@ -100,14 +100,20 @@
             {{-- 2. Firewalls --}}
             <div class="{{ $card }}">
                 <h3 class="text-lg font-bold mb-3">2. Firewalls</h3>
+                <p class="text-xs text-gray-500 mb-3">Firewalls in a high availability pair (CARP) share one VPN with the same tunnel and key on every node. <a href="{{ route('ha.index', $company) }}" class="text-indigo-600 dark:text-indigo-400 underline">Manage HA pairs</a></p>
+                @php
+                    $inPair = $clusters->flatMap(fn ($c) => $c->members->pluck('firewall_id'))->flip();
+                    $rows = $clusters->map(fn ($c) => ['cluster' => $c, 'fw' => $c->primaryFirewall()])->filter(fn ($r) => $r['fw'])
+                        ->concat($firewalls->reject(fn ($f) => isset($inPair[$f->id]))->map(fn ($f) => ['cluster' => null, 'fw' => $f]))->values();
+                @endphp
                 <div class="overflow-x-auto">
                     <table class="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                         <thead><tr><th class="{{ $th }}">Firewall</th><th class="{{ $th }}">Type</th><th class="{{ $th }}">VPN</th><th class="{{ $th }}">Endpoint</th><th class="{{ $th }}">VPN network</th><th class="{{ $th }}">Who can use it</th><th class="{{ $th }}"></th></tr></thead>
                         <tbody class="divide-y divide-gray-200 dark:divide-gray-700">
-                        @forelse($firewalls as $fw)
-                            @php $s = $sites[$fw->id] ?? null; @endphp
+                        @forelse($rows as $row)
+                            @php $fw = $row['fw']; $pair = $row['cluster']; $s = $sites[$fw->id] ?? null; @endphp
                             <tr>
-                                <td class="{{ $td }} font-medium">{{ $fw->name }}</td>
+                                <td class="{{ $td }} font-medium">@if($pair){{ $pair->name }} <span class="ml-1 text-xs font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200">HA</span><div class="text-xs font-normal text-gray-500">{{ $pair->describe() }}</div>@else{{ $fw->name }}@endif</td>
                                 <td class="{{ $td }}">{{ $fw->os_display_name }}</td>
                                 <td class="{{ $td }}">
                                     @if(!$s) <span class="text-gray-400">off</span>
@@ -121,7 +127,10 @@
                                     @if($s)
                                         <a href="{{ route('vpn.site', [$company, $s]) }}" class="{{ $btn2 }}">{{ $s->isReady() ? 'Settings' : 'Set up' }}</a>
                                     @elseif($canManage)
-                                        <form method="POST" action="{{ route('vpn.firewall.enable', [$company, $fw]) }}" class="inline">@csrf<button class="{{ $btn2 }}">Enable VPN</button></form>
+                                        <form method="POST" action="{{ $pair ? route('vpn.cluster.enable', [$company, $pair]) : route('vpn.firewall.enable', [$company, $fw]) }}" class="inline">@csrf<button class="{{ $btn2 }}">Enable VPN</button></form>
+                                    @endif
+                                    @if($s && $pair && !$s->tunnel_private_key && $s->isReady())
+                                        <div class="text-xs text-yellow-700 dark:text-yellow-400 mt-1">Only on the primary: open it and make it highly available</div>
                                     @endif
                                 </td>
                             </tr>

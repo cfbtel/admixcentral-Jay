@@ -58,9 +58,55 @@ class FakeWireGuard implements WireGuardDriver
     {
         $this->up();
         $this->setups[] = $input;
-        $t = ['ref' => 'tun_wg' . count($this->tunnels), 'name' => 'CFBTEL VPN', 'listen_port' => $input['listen_port'], 'public_key' => WireGuard::keyPair()['public']];
-        $this->tunnels[] = $t;
+        $keys = !empty($input['private_key']) ? ['private' => $input['private_key'], 'public' => WireGuard::publicKey($input['private_key'])] : WireGuard::keyPair();
+        $existing = collect($this->tunnels)->search(fn ($t) => $t['name'] === 'CFBTEL VPN' && (int) $t['listen_port'] === (int) $input['listen_port']);
+        if ($existing !== false && !$this->peers($this->tunnels[$existing]['ref'])) {
+            // like pfSense: an empty CFBTEL VPN tunnel on the same port is reused (and given the key)
+            $this->tunnels[$existing]['private_key'] = $keys['private'];
+            $this->tunnels[$existing]['public_key'] = $keys['public'];
+            $t = $this->tunnels[$existing];
+        } else {
+            $t = ['ref' => 'tun_wg' . count($this->tunnels), 'name' => 'CFBTEL VPN', 'listen_port' => $input['listen_port'], 'public_key' => $keys['public'], 'private_key' => $keys['private']];
+            $this->tunnels[] = $t;
+        }
+        if (!empty($input['vip'])) {
+            $this->haRules[] = $input['vip'];
+        }
         return ['ref' => $t['ref'], 'name' => $t['name'], 'public_key' => $t['public_key'], 'gateway' => WireGuard::firstHost($input['subnet']), 'log' => ['done']];
+    }
+
+    /** CARP VIPs the WAN rule / NAT were pointed at. */
+    public array $haRules = [];
+
+    public function tunnelSecrets(string $tunnelRef): array
+    {
+        $this->up();
+        $t = collect($this->tunnels)->firstWhere('ref', $tunnelRef);
+        $psk = [];
+        foreach ($this->peers as $p) {
+            if ($p['tunnel'] === $tunnelRef && !empty($p['preshared_key'])) {
+                $psk[$p['public_key']] = $p['preshared_key'];
+            }
+        }
+        return ['private_key' => $t['private_key'], 'preshared' => $psk];
+    }
+
+    public function setTunnelKey(string $tunnelRef, string $privateKey): void
+    {
+        $this->up();
+        foreach ($this->tunnels as &$t) {
+            if ($t['ref'] === $tunnelRef) {
+                $t['private_key'] = $privateKey;
+                $t['public_key'] = WireGuard::publicKey($privateKey);
+            }
+        }
+    }
+
+    public function haRules(array $input): array
+    {
+        $this->up();
+        $this->haRules[] = $input['vip'];
+        return ['WAN rule and NAT on ' . $input['vip']];
     }
 
     public function peers(string $tunnelRef): array

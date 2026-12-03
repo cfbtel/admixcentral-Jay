@@ -18,8 +18,10 @@ interface WireGuardDriver
 
     /**
      * Build the full remote-access setup and apply it.
+     * HA: 'private_key' makes the tunnel use that key (the same on every node) and 'vip' (the WAN CARP VIP) is what the
+     * WAN rule allows and what VPN users' internet traffic leaves from, so both keep working after a failover.
      *
-     * @param array{listen_port: int, subnet: string, lan: string, wan: string} $input
+     * @param array{listen_port: int, subnet: string, lan: string, wan: string, private_key?: ?string, vip?: ?string} $input
      * @return array{ref: string, name: string, public_key: string, gateway: string, log: string[]}
      */
     public function setup(array $input): array;
@@ -41,6 +43,26 @@ interface WireGuardDriver
      * @return array<int, array{public_key: string, endpoint: ?string, handshake: int, rx: int, tx: int}>
      */
     public function status(string $tunnelRef): array;
+
+    /**
+     * HA: the tunnel's private key and its peers' preshared keys, read once from the running WireGuard so the same tunnel
+     * can be built on the other nodes. Peers without a preshared key are left out.
+     *
+     * @return array{private_key: string, preshared: array<string, string>} preshared by public key
+     */
+    public function tunnelSecrets(string $tunnelRef): array;
+
+    /** HA: make the tunnel use this private key (and apply). */
+    public function setTunnelKey(string $tunnelRef, string $privateKey): void;
+
+    /**
+     * HA, for a tunnel that already exists: allow WireGuard on the WAN CARP VIP and send VPN users' internet traffic out
+     * from the VIP. Rules already there are kept.
+     *
+     * @param array{wan: string, listen_port: int, subnet: string, vip: string} $input
+     * @return string[] what was done
+     */
+    public function haRules(array $input): array;
 
     /** Remove portal-managed peers (name starts with cfbvpn-) by public key and apply. Returns how many were removed. */
     public function removePeers(string $tunnelRef, array $publicKeys): int;
