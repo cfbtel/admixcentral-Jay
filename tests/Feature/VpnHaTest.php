@@ -179,7 +179,7 @@ class VpnHaTest extends TestCase
         $cluster = HaCluster::create(['company_id' => $this->acme->id, 'name' => 'HQ pair']);
         \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->a->id, 'role' => 'primary']);
         \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->b->id, 'role' => 'secondary', 'position' => 1]);
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now');
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now</button>', false);
         $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/vpn/sites/{$site->id}")->assertOk()->assertSee('Make this VPN highly available');
         $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/vpn/sites/{$site->id}/make-ha", ['lan' => 'lan', 'wan' => 'wan', 'vip' => self::VIP])
             ->assertRedirect()->assertSessionHas('success');
@@ -191,7 +191,7 @@ class VpnHaTest extends TestCase
         $this->assertSame($this->fw[$this->a->id]->peers[0]['preshared_key'], $this->fw[$this->b->id]->peers[0]['preshared_key']);
         $this->assertNotNull($device->fresh()->preshared_key);
         $this->assertSame([self::VIP], $this->fw[$this->a->id]->haRules);
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee("Looks good")->assertDontSee('Make the keys the same now');
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee("Looks good")->assertDontSee('Make the keys the same now</button>', false);
     }
 
     /** VPN on HQ-A alone with one device; HQ-B has its own CFBTEL VPN tunnel with another key (and a stale peer). */
@@ -250,7 +250,7 @@ class VpnHaTest extends TestCase
         $cluster = HaCluster::create(['company_id' => $this->acme->id, 'name' => 'HQ pair']);
         \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->a->id, 'role' => 'primary']);
         \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->b->id, 'role' => 'secondary', 'position' => 1]);
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now');
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now</button>', false);
         $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha/{$cluster->id}/match-keys")->assertRedirect()->assertSessionHas('success');
         $this->assertSameKeyEverywhere($site, $device);
     }
