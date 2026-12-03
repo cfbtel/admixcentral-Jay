@@ -51,7 +51,7 @@ class HaClusterController extends Controller
         // Pairs that already exist on the firewalls (shared CARP VIPs), among firewalls in no pair yet.
         // Read once and kept for 10 minutes; "Look again" reads the firewalls again.
         $free = Firewall::where('company_id', $company->id)->whereNotIn('id', HaClusterMember::pluck('firewall_id'))->orderBy('name')->get()->filter->isPfSense()->values();
-        $key = "ha_detect:{$company->id}:" . md5($free->pluck('id')->join(','));
+        $key = "ha_detect2:{$company->id}:" . md5($free->pluck('id')->join(','));
         if ($request->query('detect') === 'again') {
             Cache::forget($key);
         }

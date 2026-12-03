@@ -60,7 +60,7 @@ class VpnHa
      * VHID) are nodes of one pair. The node that is MASTER for most VIPs is suggested as the primary.
      *
      * @param \Illuminate\Support\Collection<int, Firewall> $firewalls
-     * @return array{pairs: array<int, array{name: string, primary: Firewall, secondaries: Firewall[], vips: string[]}>, errors: string[]}
+     * @return array{pairs: array<int, array{name: string, primary: Firewall, secondaries: Firewall[], vips: string[]}>, errors: array<int, array{firewall_id: int, name: string, reason: string, fix: string, detail: string}>}
      */
     public static function detect($firewalls): array
     {
@@ -73,7 +73,7 @@ class VpnHa
             try {
                 $vips[$fw->id] = self::carpVips($fw);
             } catch (\Throwable $e) {
-                $errors[] = "{$fw->name}: " . $e->getMessage();
+                $errors[] = ['firewall_id' => $fw->id, 'name' => $fw->name] + self::explain($e);
             }
         }
         // Group firewalls that share a CARP VIP (union-find on "address/vhid").
@@ -126,6 +126,30 @@ class VpnHa
             ];
         }
         return ['pairs' => $pairs, 'errors' => $errors];
+    }
+
+    /**
+     * A short reason and what to do, for a firewall PFCentral couldn't read.
+     *
+     * @return array{reason: string, fix: string, detail: string}
+     */
+    public static function explain(\Throwable $e): array
+    {
+        $m = $e->getMessage();
+        $detail = mb_substr(preg_replace('/\s*\(see https?:\/\/\S+\)/', '', $m), 0, 300);
+        if (str_contains($m, 'public key does not match pinned public key')) {
+            return ['reason' => 'Its HTTPS certificate changed since it was added to PFCentral.', 'fix' => 'If the firewall\'s web certificate was renewed or replaced, edit the firewall in PFCentral: under "Trust a native or self-signed HTTPS certificate" clear the fingerprint (or upload the new certificate), enter the API password or token again, and save. If nobody changed the certificate, check the firewall before doing that.', 'detail' => $detail];
+        }
+        if ($e->getCode() === 404 || str_contains($m, 'HTTP 404')) {
+            return ['reason' => 'The REST API package (pfREST v2) isn\'t installed on it, or its API isn\'t at /api/v2.', 'fix' => 'Install or update pfSense-pkg-RESTAPI on the firewall (System → Package Manager or the pfREST install command), then click "Look again".', 'detail' => $detail];
+        }
+        if (str_contains($m, 'cURL error 28') || str_contains($m, 'cURL error 7') || str_contains($m, 'Timeout') || str_contains($m, 'Could not resolve')) {
+            return ['reason' => 'It didn\'t answer.', 'fix' => 'Check that it\'s online and that its web interface port allows PFCentral\'s address, then click "Look again".', 'detail' => $detail];
+        }
+        if ($e->getCode() === 401 || $e->getCode() === 403) {
+            return ['reason' => 'It refused PFCentral\'s API user.', 'fix' => 'Check the API key or user in the firewall\'s PFCentral settings, and that the user may read Firewall → Virtual IPs.', 'detail' => $detail];
+        }
+        return ['reason' => 'PFCentral couldn\'t read its virtual IPs.', 'fix' => 'Open the firewall in PFCentral to check its connection.', 'detail' => $detail];
     }
 
     /**

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — v0.23.2
+- **HA Pairs: firewalls PFCentral can't read are explained.** Instead of one line of raw errors, each firewall is
+  listed (linked to its settings) with a short reason and what to do:
+  - the REST API package (pfREST v2) isn't installed
+  - its HTTPS certificate changed since it was pinned
+  - it didn't answer
+  - it refused the API user
+  The technical error is shown in small print. When no pair was found, the page says so and notes that pairs whose
+  nodes couldn't be read can't be found yet.
+
 ### Added — v0.23.1
 - **Existing HA pairs are found automatically.** The HA Pairs page reads the CARP VIPs of the company's pfSense
   firewalls that aren't in a pair yet. Firewalls that share a CARP VIP (same address and VHID) are shown as a pair

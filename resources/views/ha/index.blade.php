@@ -51,8 +51,22 @@
                             @endif
                         </div>
                     @endforeach
+                    @if($detected->isEmpty())
+                        <p class="mt-3 text-sm">No pairs found among the firewalls PFCentral could read.@if($detectErrors) A pair whose nodes are listed below can't be found until PFCentral can read them.@endif</p>
+                    @endif
                     @if($detectErrors)
-                        <p class="mt-3 text-xs text-yellow-700 dark:text-yellow-400">Couldn't read: {{ implode('; ', $detectErrors) }}</p>
+                        <details class="mt-4" @if($detected->isEmpty()) open @endif>
+                            <summary class="cursor-pointer text-sm font-semibold text-yellow-700 dark:text-yellow-400">PFCentral couldn't read {{ count($detectErrors) }} firewall{{ count($detectErrors) === 1 ? '' : 's' }}</summary>
+                            <ul class="mt-2 space-y-3 text-sm">
+                                @foreach($detectErrors as $err)
+                                    <li>
+                                        <a href="{{ route('firewalls.edit', $err['firewall_id']) }}" class="font-semibold text-indigo-600 dark:text-indigo-400 underline">{{ $err['name'] }}</a>: {{ $err['reason'] }}
+                                        <div class="text-gray-600 dark:text-gray-300">{{ $err['fix'] }}</div>
+                                        <div class="text-xs text-gray-400 break-all">{{ $err['detail'] }}</div>
+                                    </li>
+                                @endforeach
+                            </ul>
+                        </details>
                     @endif
                 </div>
             @endif

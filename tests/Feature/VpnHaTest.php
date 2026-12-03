@@ -245,6 +245,23 @@ class VpnHaTest extends TestCase
         $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()->assertDontSee('Save this pair</button>', false);
     }
 
+    public function test_firewalls_that_cant_be_read_are_explained(): void
+    {
+        $this->firewall('Lab');
+        VpnHa::$vipReader = function (Firewall $f) {
+            throw match ($f->name) {
+                'HQ-A' => new \Exception('pfSense REST API is not installed or unreachable (HTTP 404). Please ensure pfSense-pkg-RESTAPI (pfRest) is installed on the firewall.', 404),
+                'HQ-B' => new \Exception('cURL error 90: SSL: public key does not match pinned public key (see https://curl.se/libcurl/c/libcurl-errors.html) for https://198.51.100.5:1111/api/v2/firewall/virtual_ips'),
+                default => new \Exception('cURL error 28: Failed to connect to 198.51.100.6 port 1111 after 10002 ms: Timeout was reached'),
+            };
+        };
+        $html = $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()
+            ->assertSee("PFCentral couldn't read 3 firewalls", false)
+            ->assertSee('pfREST v2')->assertSee('HTTPS certificate changed')->assertSee('didn&#039;t answer', false)
+            ->assertSee('No pairs found')->getContent();
+        $this->assertStringNotContainsString('curl.se/libcurl', $html);
+    }
+
     public function test_pairs_are_checked(): void
     {
         $opn = $this->firewall('Branch', 'opnsense');
