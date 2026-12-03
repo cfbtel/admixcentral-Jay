@@ -235,14 +235,14 @@ class VpnHaTest extends TestCase
                 : array_map(fn ($v) => ['status' => 'backup'] + $v, $reader($f)));
 
         $page = $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()
-            ->assertSee('Found on the firewalls')->assertSee('HQ-B</strong> (primary, MASTER) + HQ-A', false)->assertSee('value="HQ HA"', false)
+            ->assertSee('Save this pair</button>', false)->assertSee('HQ-B</strong> (primary, MASTER) + HQ-A', false)->assertSee('value="HQ HA"', false)
             ->assertSee(self::VIP . ' (WAN)');
         $this->assertStringNotContainsString('Branch</strong>', $page->getContent());
 
         $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha", ['name' => 'HQ HA', 'primary' => $this->b->id, 'secondaries' => [$this->a->id]])
             ->assertRedirect()->assertSessionHas('success');
         $this->assertSame($this->b->id, HaCluster::firstOrFail()->primaryFirewall()->id);
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()->assertDontSee('Found on the firewalls');
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()->assertDontSee('Save this pair</button>', false);
     }
 
     public function test_pairs_are_checked(): void
