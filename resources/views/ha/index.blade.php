@@ -77,6 +77,9 @@
                     <h3 class="text-lg font-bold mb-3">Check: {{ $checked['cluster']->name }}</h3>
                     @if($res['warnings'])
                         <ul class="mb-4 space-y-1 text-sm text-yellow-800 dark:text-yellow-200">@foreach($res['warnings'] as $w)<li>⚠ {{ $w }}</li>@endforeach</ul>
+                        @if($canManage && collect($res['warnings'])->contains(fn ($w) => str_contains($w, 'different keys')))
+                            <form method="POST" action="{{ route('ha.match-keys', [$company, $checked['cluster']]) }}" class="mb-4" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Copying the primary\'s tunnel… (can take a few minutes)'">@csrf<button class="{{ $btn }}">Make the keys the same now</button></form>
+                        @endif
                     @else
                         <p class="mb-4 text-sm text-green-700 dark:text-green-400 font-semibold">✓ Looks good: every node answered and has the same WAN CARP VIPs.</p>
                     @endif

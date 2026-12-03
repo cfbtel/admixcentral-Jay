@@ -1005,6 +1005,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/', [App\Http\Controllers\HaClusterController::class, 'store'])->middleware('deny.readonly')->name('ha.store');
         Route::post('/{cluster}', [App\Http\Controllers\HaClusterController::class, 'update'])->whereNumber('cluster')->middleware('deny.readonly')->name('ha.update');
         Route::post('/{cluster}/delete', [App\Http\Controllers\HaClusterController::class, 'destroy'])->whereNumber('cluster')->middleware('deny.readonly')->name('ha.delete');
+        Route::post('/{cluster}/match-keys', [App\Http\Controllers\HaClusterController::class, 'matchKeysNow'])->whereNumber('cluster')->middleware(['deny.readonly', 'throttle:10,1'])->name('ha.match-keys');
     });
 
     Route::prefix('companies/{company}/vpn')->middleware(App\Http\Middleware\EnsureTenantScope::class)->group(function () {

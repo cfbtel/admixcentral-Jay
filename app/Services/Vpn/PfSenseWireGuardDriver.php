@@ -181,7 +181,11 @@ class PfSenseWireGuardDriver implements WireGuardDriver
         $given = !empty($input['private_key']) ? (string) $input['private_key'] : null;
         $existing = collect($this->tunnels())->firstWhere('name', self::DESCR);
         if ($existing) {
-            if ((int) $existing['listen_port'] !== (int) $input['listen_port'] || $this->rawPeers($existing['ref']) !== []) {
+            // HA (a shared key is given): a tunnel holding only PFCentral's own peers is reused; the sync then puts the
+            // right devices on it and removes the rest. Anything else on it means it's someone else's tunnel.
+            $peers = $this->rawPeers($existing['ref']);
+            $foreign = $given ? array_filter($peers, fn ($p) => !str_starts_with($p['name'], WireGuard::PEER_PREFIX)) : $peers;
+            if ((int) $existing['listen_port'] !== (int) $input['listen_port'] || $foreign !== []) {
                 throw new VpnException("A \"" . self::DESCR . "\" tunnel ({$existing['ref']}, UDP {$existing['listen_port']}) already exists on this firewall. Use \"Adopt an existing tunnel\" instead.");
             }
             // An earlier setup stopped part-way (or, HA, this node had its own key): finish it on the same tunnel.

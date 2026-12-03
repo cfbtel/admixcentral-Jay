@@ -60,7 +60,8 @@ class FakeWireGuard implements WireGuardDriver
         $this->setups[] = $input;
         $keys = !empty($input['private_key']) ? ['private' => $input['private_key'], 'public' => WireGuard::publicKey($input['private_key'])] : WireGuard::keyPair();
         $existing = collect($this->tunnels)->search(fn ($t) => $t['name'] === 'CFBTEL VPN' && (int) $t['listen_port'] === (int) $input['listen_port']);
-        if ($existing !== false && !$this->peers($this->tunnels[$existing]['ref'])) {
+        $foreign = $existing === false ? [] : array_filter($this->peers($this->tunnels[$existing]['ref']), fn ($p) => empty($input['private_key']) || !str_starts_with($p['name'], 'cfbvpn-'));
+        if ($existing !== false && !$foreign) {
             // like pfSense: an empty CFBTEL VPN tunnel on the same port is reused (and given the key)
             $this->tunnels[$existing]['private_key'] = $keys['private'];
             $this->tunnels[$existing]['public_key'] = $keys['public'];

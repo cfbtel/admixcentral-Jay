@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — v0.23.3
+- **HA keys are made the same automatically.** If the primary of an HA pair already runs the VPN on its own, PFCentral
+  copies it to the other nodes by itself: same key, same devices.
+  - **When:** when the pair is saved, and at every 15-minute sync if a node was offline then. You don't need to click
+    "Make this VPN highly available".
+  - **Primary's key kept**, so existing devices keep working.
+  - **The CARP VIP:** the pair's single WAN CARP VIP is used. If there are several, PFCentral asks you to pick one on
+    the VPN page. If there's none, it says to add one.
+  - **The LAN:** it's read from the primary's "CFBTEL VPN: allow … network" rule.
+- **Check** shows **Make the keys the same now** when the nodes' keys differ.
+- A secondary's own "CFBTEL VPN" tunnel holding only PFCentral's old peers now takes the shared key; the sync swaps
+  its peers for the right devices. A tunnel holding any other peers is still left alone.
+
 ### Changed — v0.23.2
 - **HA Pairs: firewalls PFCentral can't read are explained.** Instead of one line of raw errors, each firewall is
   listed (linked to its settings) with a short reason and what to do:

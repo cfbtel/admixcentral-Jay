@@ -315,6 +315,19 @@ class VpnManager
             }
         }
 
+        // HA pairs: a VPN that runs on a pair's primary only is copied to the other nodes (same key, same devices).
+        foreach ($this->readySites($company->id)->reject(fn ($s) => $s->tunnel_private_key) as $site) {
+            try {
+                $r = $this->locked($site, fn () => VpnHa::autoConvert($site));
+                if ($r && $r['errors']) {
+                    Log::warning('VPN HA: not every node took the shared tunnel', ['site' => $site->id, 'errors' => $r['errors']]);
+                }
+            } catch (\Throwable $e) {
+                $site->update(['last_error' => 'Couldn\'t make this VPN highly available automatically: ' . $e->getMessage()]);
+                Log::warning('VPN HA: automatic copy to the pair failed', ['site' => $site->id, 'error' => $e->getMessage()]);
+            }
+        }
+
         $removed = 0;
         foreach ($this->readySites($company->id) as $site) {
             try {

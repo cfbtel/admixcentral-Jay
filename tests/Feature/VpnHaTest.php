@@ -57,6 +57,7 @@ class VpnHaTest extends TestCase
     {
         VpnManager::resolveDriversWith(null);
         VpnHa::$vipReader = null;
+        VpnHa::$ruleReader = null;
         parent::tearDown();
     }
 
@@ -174,8 +175,11 @@ class VpnHaTest extends TestCase
         $this->fw[$this->b->id]->setup(['listen_port' => 51820, 'subnet' => '10.0.70.0/24', 'lan' => 'lan', 'wan' => 'wan']);
         $this->assertNotSame($site->server_public_key, $this->fw[$this->b->id]->tunnels[0]['public_key']);
 
-        $cluster = $this->pair();
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('different keys');
+        // A pair saved by an older version (saving one now copies the VPN at once): the manual way.
+        $cluster = HaCluster::create(['company_id' => $this->acme->id, 'name' => 'HQ pair']);
+        \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->a->id, 'role' => 'primary']);
+        \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->b->id, 'role' => 'secondary', 'position' => 1]);
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now');
         $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/vpn/sites/{$site->id}")->assertOk()->assertSee('Make this VPN highly available');
         $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/vpn/sites/{$site->id}/make-ha", ['lan' => 'lan', 'wan' => 'wan', 'vip' => self::VIP])
             ->assertRedirect()->assertSessionHas('success');
@@ -187,7 +191,68 @@ class VpnHaTest extends TestCase
         $this->assertSame($this->fw[$this->a->id]->peers[0]['preshared_key'], $this->fw[$this->b->id]->peers[0]['preshared_key']);
         $this->assertNotNull($device->fresh()->preshared_key);
         $this->assertSame([self::VIP], $this->fw[$this->a->id]->haRules);
-        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee("Looks good");
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee("Looks good")->assertDontSee('Make the keys the same now');
+    }
+
+    /** VPN on HQ-A alone with one device; HQ-B has its own CFBTEL VPN tunnel with another key (and a stale peer). */
+    private function singleSiteAndMismatchedSecondary(): array
+    {
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/vpn/firewalls/{$this->a->id}/enable")->assertRedirect();
+        $site = VpnSite::firstOrFail();
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/vpn/sites/{$site->id}/setup", [
+            'lan' => 'opt1', 'wan' => 'wan', 'port' => 51820, 'subnet' => '10.0.70.0/24', 'endpoint_host' => self::VIP,
+        ])->assertRedirect();
+        $site->refresh();
+        $device = app(VpnManager::class)->addDevice($this->person('Ann'), $site, 'Laptop', WireGuard::keyPair()['public'])['device'];
+        $r = $this->fw[$this->b->id]->setup(['listen_port' => 51820, 'subnet' => '10.0.70.0/24', 'lan' => 'opt1', 'wan' => 'wan']);
+        $this->fw[$this->b->id]->addPeer($r['ref'], ['name' => 'cfbvpn-999', 'public_key' => WireGuard::keyPair()['public'], 'preshared_key' => WireGuard::presharedKey(), 'address' => '10.0.70.9', 'label' => 'old']);
+        VpnHa::$ruleReader = fn (Firewall $f) => [['descr' => 'CFBTEL VPN: DNS to firewall'], ['descr' => 'CFBTEL VPN: allow opt1 network']];
+        return [$site, $device];
+    }
+
+    private function assertSameKeyEverywhere(VpnSite $site, VpnDevice $device): void
+    {
+        $site->refresh();
+        $this->assertNotNull($site->tunnel_private_key);
+        $this->assertSame($site->server_public_key, $this->fw[$this->b->id]->tunnels[0]['public_key']);
+        $this->assertSame([$device->public_key], array_column($this->fw[$this->b->id]->peers, 'public_key')); // stale peer gone
+        $this->assertSame('opt1', $site->lan_if);
+        $this->assertSame(self::VIP, $site->carp_vip);
+        $this->assertSame('opt1', $this->fw[$this->b->id]->setups[1]['lan']);
+    }
+
+    public function test_saving_a_pair_makes_the_keys_the_same_automatically(): void
+    {
+        [$site, $device] = $this->singleSiteAndMismatchedSecondary();
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha", ['name' => 'HQ pair', 'primary' => $this->a->id, 'secondaries' => [$this->b->id]])
+            ->assertRedirect()->assertSessionHas('success', fn ($m) => str_contains($m, 'same key and devices on every node'));
+        $this->assertSameKeyEverywhere($site, $device);
+    }
+
+    public function test_the_sync_makes_the_keys_the_same_when_the_secondary_was_down(): void
+    {
+        [$site, $device] = $this->singleSiteAndMismatchedSecondary();
+        $this->fw[$this->b->id]->down = true;
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha", ['name' => 'HQ pair', 'primary' => $this->a->id, 'secondaries' => [$this->b->id]])
+            ->assertRedirect()->assertSessionHas('warning');
+        $this->assertNotSame($site->fresh()->server_public_key, $this->fw[$this->b->id]->tunnels[0]['public_key']);
+
+        $this->fw[$this->b->id]->down = false;
+        app(VpnManager::class)->sync($this->acme);
+        $this->assertSameKeyEverywhere($site, $device);
+        $this->assertSame('ready', $this->nodeOf($site)->status);
+    }
+
+    public function test_the_check_button_makes_the_keys_the_same(): void
+    {
+        [$site, $device] = $this->singleSiteAndMismatchedSecondary();
+        // A pair saved by an older version: nothing copied yet.
+        $cluster = HaCluster::create(['company_id' => $this->acme->id, 'name' => 'HQ pair']);
+        \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->a->id, 'role' => 'primary']);
+        \App\Models\HaClusterMember::create(['ha_cluster_id' => $cluster->id, 'firewall_id' => $this->b->id, 'role' => 'secondary', 'position' => 1]);
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha?check={$cluster->id}")->assertOk()->assertSee('Make the keys the same now');
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha/{$cluster->id}/match-keys")->assertRedirect()->assertSessionHas('success');
+        $this->assertSameKeyEverywhere($site, $device);
     }
 
     public function test_live_status_shows_the_node_a_device_is_connected_through(): void

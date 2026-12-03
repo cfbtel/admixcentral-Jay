@@ -193,7 +193,7 @@ class VpnHa
         }
         $keys = collect($read)->pluck('tunnel')->filter()->pluck('public_key')->unique();
         if ($keys->count() > 1) {
-            $warnings[] = 'The "CFBTEL VPN" tunnels on these nodes have different keys, so devices stop working after a failover. Open the pair in VPN and use "Make this VPN highly available" to copy the primary\'s tunnel to the other nodes.';
+            $warnings[] = 'The "CFBTEL VPN" tunnels on these nodes have different keys, so devices stop working after a failover. PFCentral makes them the same automatically (the primary\'s key is kept) when the pair is saved and at every 15-minute sync, or click "Make the keys the same now".';
         }
         return ['nodes' => $nodes, 'wan_vips' => array_values(array_unique(array_merge(...array_map($wan, $read ?: [['vips' => []]])))), 'warnings' => array_values(array_unique($warnings))];
     }
@@ -374,6 +374,59 @@ class VpnHa
             return "{$site->firewall->name}: the tunnel's key had changed; the shared key was put back";
         }
         return null;
+    }
+
+    /** @var (\Closure(Firewall): array)|null tests replace how the primary's firewall rules are read */
+    public static ?\Closure $ruleReader = null;
+
+    /** The LAN interface the VPN was set up for, from the primary's "CFBTEL VPN: allow <if> network" rule. */
+    public static function guessLan(Firewall $fw): string
+    {
+        try {
+            $rules = self::$ruleReader ? (self::$ruleReader)($fw)
+                : ((new PfSenseApiService($fw))->setApiTimeout(20)->get('/firewall/rules', ['limit' => 0])['data'] ?? []);
+            foreach (is_array($rules) ? $rules : [] as $r) {
+                if (preg_match('/^CFBTEL VPN: allow ([a-z0-9_]{1,20}) network$/i', (string) ($r['descr'] ?? ''), $m)) {
+                    return $m[1];
+                }
+            }
+        } catch (\Throwable) {
+            // fall back to LAN
+        }
+        return 'lan';
+    }
+
+    /** The HA pair whose primary runs this single-firewall VPN site, if any. */
+    public static function pairOf(VpnSite $site): ?HaCluster
+    {
+        $m = \App\Models\HaClusterMember::where('firewall_id', $site->firewall_id)->where('role', \App\Models\HaClusterMember::PRIMARY)->first();
+        $cluster = $m ? HaCluster::with('members.firewall')->find($m->ha_cluster_id) : null;
+        return $cluster && $cluster->secondaryFirewalls()->isNotEmpty() ? $cluster : null;
+    }
+
+    /**
+     * Make the keys the same without asking: a working VPN on the primary of an HA pair is copied to the other nodes,
+     * with the pair's WAN CARP VIP and the LAN the VPN was set up for. Null when there's nothing to do.
+     *
+     * @return array{log: string[], errors: string[]}|null
+     */
+    public static function autoConvert(VpnSite $site, string $actor = 'system'): ?array
+    {
+        $site->loadMissing('firewall');
+        if (!$site->isReady() || $site->tunnel_private_key || !$site->firewall?->isPfSense()) {
+            return null;
+        }
+        $cluster = $site->ha_cluster_id ? HaCluster::with('members.firewall')->find($site->ha_cluster_id) : self::pairOf($site);
+        if (!$cluster) {
+            return null;
+        }
+        $wan = collect(self::carpVips($site->firewall))->where('interface', 'wan')->values();
+        if ($wan->count() !== 1) {
+            throw new VpnException($wan->isEmpty()
+                ? "{$site->firewall->name} has no CARP VIP on the WAN interface, so devices couldn't follow a failover. Add one (Firewall → Virtual IPs)."
+                : "{$site->firewall->name} has several WAN CARP VIPs: pick the one devices connect to with \"Make this VPN highly available\" on the VPN page.");
+        }
+        return self::convert($site, $cluster, ['lan' => self::guessLan($site->firewall), 'wan' => 'wan', 'vip' => $wan[0]['address']], $actor);
     }
 
     /**

@@ -123,6 +123,47 @@ class HaClusterController extends Controller
         VpnSite::whereIn('firewall_id', $secondaries->pluck('id'))->whereNull('ha_cluster_id')->get()->each->delete();
     }
 
+    /**
+     * The pair's primary already runs the VPN on its own: copy it to the other nodes now (same key and devices).
+     *
+     * @return array{0: string, 1: string}|null [flash level, message]
+     */
+    private function matchKeys(HaCluster $cluster, string $actor): ?array
+    {
+        $cluster->load('members.firewall');
+        $primary = $cluster->primaryFirewall();
+        $site = $primary ? VpnSite::with('firewall')->where('firewall_id', $primary->id)->first() : null;
+        if (!$site || !$site->isReady() || $site->tunnel_private_key) {
+            return null;
+        }
+        @set_time_limit(600);
+        ignore_user_abort(true);
+        try {
+            $r = Cache::lock("vpn_site:{$site->id}", 600)->block(60, fn () => VpnHa::autoConvert($site, $actor));
+        } catch (\Throwable $e) {
+            return ['warning', 'The VPN on ' . $primary->name . ' couldn\'t be copied to the other nodes yet: ' . $e->getMessage() . ' PFCentral tries again at every sync (every 15 minutes).'];
+        }
+        if (!$r) {
+            return null;
+        }
+        $site->refresh();
+        $host = explode(':', (string) $site->endpoint)[0];
+        $note = $host === $site->carp_vip ? '' : " Devices connect to {$site->endpoint}: point {$host} to the CARP VIP {$site->carp_vip} (or change the endpoint on the VPN page), or they won't follow a failover.";
+        return $r['errors']
+            ? ['warning', 'The VPN keys were copied to some nodes only: ' . implode(' ', $r['errors']) . ' PFCentral tries again at every sync.' . $note]
+            : ['success', "The VPN now has the same key and devices on every node of {$cluster->name}." . $note];
+    }
+
+    /** "Make the keys the same now" on the Check results. */
+    public function matchKeysNow(Request $request, Company $company, HaCluster $cluster)
+    {
+        $this->authorizeManage($request, $company);
+        $cluster = $this->clusterOf($company, $cluster);
+        $r = $this->matchKeys($cluster, $request->user()->email)
+            ?? ['warning', 'Nothing to copy: the VPN isn\'t set up on the primary in PFCentral, or it already runs on the pair. If the keys still differ, open the pair in VPN and click "Sync now".'];
+        return redirect()->route('ha.index', [$company, 'check' => $cluster->id])->with($r[0], $r[1]);
+    }
+
     public function store(Request $request, Company $company)
     {
         $this->authorizeManage($request, $company);
@@ -133,7 +174,9 @@ class HaClusterController extends Controller
             return $cluster;
         });
         VpnAuditLog::record($company->id, $request->user()->email, "ha_pair_created {$cluster->name}: " . $cluster->fresh('members.firewall')->describe());
-        return redirect()->route('ha.index', [$company, 'check' => $cluster->id])->with('success', "HA pair {$cluster->name} saved. Check the results below.");
+        $r = $this->matchKeys($cluster, $request->user()->email);
+        return redirect()->route('ha.index', [$company, 'check' => $cluster->id])
+            ->with($r[0] ?? 'success', "HA pair {$cluster->name} saved. " . ($r[1] ?? 'Check the results below.'));
     }
 
     public function update(Request $request, Company $company, HaCluster $cluster)
@@ -164,6 +207,9 @@ class HaClusterController extends Controller
         });
         VpnAuditLog::record($company->id, $request->user()->email, "ha_pair_updated {$cluster->name}: " . $cluster->fresh('members.firewall')->describe());
         $msg = "HA pair {$cluster->name} saved.";
+        if ($r = $this->matchKeys($cluster, $request->user()->email)) {
+            return redirect()->route('ha.index', [$company, 'check' => $cluster->id])->with($r[0], "{$msg} {$r[1]}");
+        }
         if ($site) {
             $msg .= ' Its VPN catches up at the next sync (within 15 minutes), or use "Sync now" on the VPN page.';
         }

@@ -117,7 +117,7 @@ PFCentral's own "What's new" window.
 
 | Version | What it added |
 | :-- | :-- |
-| **0.23** | High availability pairs (pfSense CARP): the WireGuard VPN runs on every node with the same tunnel, key and devices, kept in sync by PFCentral, so devices keep working after a failover. Existing VPNs can be made highly available without new device setup. 0.23.1: pairs that already run on the firewalls are found automatically. 0.23.2: clear reasons for firewalls that can't be read. |
+| **0.23** | High availability pairs (pfSense CARP): the WireGuard VPN runs on every node with the same tunnel, key and devices, kept in sync by PFCentral, so devices keep working after a failover. Existing VPNs can be made highly available without new device setup. 0.23.1: pairs that already run on the firewalls are found automatically. 0.23.2: clear reasons for firewalls that can't be read. 0.23.3: keys on a pair are made the same automatically. |
 | **0.22** | CFBTEL VPN for Android: Download for Android and a QR code for phones on the staff VPN page, and sign-in from the Android app. iPhone/iPad download ready for the App Store link. |
 | **0.21** | Server health page and warning banner, a maintenance timer that keeps the disk from filling up, nightly cleanup, and the cache moves to Redis. 0.21.1: CFBTEL VPN for Mac on the staff VPN page (Windows or Mac download). |
 | **0.20** | Guided installer: asks a few questions, checks the server first, installs in 12 checked steps, resumes where it stopped, and reports errors. Project roadmap and wiki. |
