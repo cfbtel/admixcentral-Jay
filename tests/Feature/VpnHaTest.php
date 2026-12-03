@@ -223,6 +223,28 @@ class VpnHaTest extends TestCase
         $this->assertSame('ready', $this->nodeOf($site)->status);
     }
 
+    public function test_pairs_that_already_exist_on_the_firewalls_are_found(): void
+    {
+        $branch = $this->firewall('Branch');
+        $reader = VpnHa::$vipReader;
+        VpnHa::$vipReader = fn (Firewall $f) => $f->id === $branch->id
+            ? [['interface' => 'wan', 'address' => '198.51.100.20', 'vhid' => 1, 'status' => 'master', 'descr' => '']]
+            : ($f->id === $this->b->id
+                // HQ-B is MASTER here (the primary failed over), so it's suggested as the primary.
+                ? array_map(fn ($v) => ['status' => 'master'] + $v, $reader($f))
+                : array_map(fn ($v) => ['status' => 'backup'] + $v, $reader($f)));
+
+        $page = $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()
+            ->assertSee('Found on the firewalls')->assertSee('HQ-B</strong> (primary, MASTER) + HQ-A', false)->assertSee('value="HQ HA"', false)
+            ->assertSee(self::VIP . ' (WAN)');
+        $this->assertStringNotContainsString('Branch</strong>', $page->getContent());
+
+        $this->actingAs($this->admin)->post("/companies/{$this->acme->id}/ha", ['name' => 'HQ HA', 'primary' => $this->b->id, 'secondaries' => [$this->a->id]])
+            ->assertRedirect()->assertSessionHas('success');
+        $this->assertSame($this->b->id, HaCluster::firstOrFail()->primaryFirewall()->id);
+        $this->actingAs($this->admin)->get("/companies/{$this->acme->id}/ha")->assertOk()->assertDontSee('Found on the firewalls');
+    }
+
     public function test_pairs_are_checked(): void
     {
         $opn = $this->firewall('Branch', 'opnsense');

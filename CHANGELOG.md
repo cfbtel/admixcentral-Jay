@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — v0.23.1
+- **Existing HA pairs are found automatically.** The HA Pairs page reads the CARP VIPs of the company's pfSense
+  firewalls that aren't in a pair yet. Firewalls that share a CARP VIP (same address and VHID) are shown as a pair
+  under **Found on the firewalls**, with the MASTER node as the primary and the shared VIPs listed. **Save this
+  pair** saves it with one click; you can change the name first.
+- The firewalls are read once and the result is kept for 10 minutes. **Look again** reads them again.
+
 ### Added — v0.23.0
 - **High availability pairs** (Companies → company → **HA Pairs**): tell PFCentral which pfSense firewalls run as a
   CARP pair. Pick a **primary** and one or more **secondaries**. **Check** shows each node's CARP VIPs and whether it

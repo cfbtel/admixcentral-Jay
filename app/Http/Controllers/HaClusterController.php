@@ -11,6 +11,7 @@ use App\Models\Vpn\VpnSite;
 use App\Models\Vpn\VpnSiteNode;
 use App\Services\Vpn\VpnHa;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -47,7 +48,24 @@ class HaClusterController extends Controller
                 $checked = ['cluster' => $c, 'result' => VpnHa::inspect($c)];
             }
         }
+        // Pairs that already exist on the firewalls (shared CARP VIPs), among firewalls in no pair yet.
+        // Read once and kept for 10 minutes; "Look again" reads the firewalls again.
+        $free = Firewall::where('company_id', $company->id)->whereNotIn('id', HaClusterMember::pluck('firewall_id'))->orderBy('name')->get()->filter->isPfSense()->values();
+        $key = "ha_detect:{$company->id}:" . md5($free->pluck('id')->join(','));
+        if ($request->query('detect') === 'again') {
+            Cache::forget($key);
+        }
+        $found = $free->count() < 2 ? ['pairs' => [], 'errors' => []] : Cache::remember($key, 600, function () use ($free) {
+            $r = VpnHa::detect($free);
+            return ['pairs' => array_map(fn ($p) => ['name' => $p['name'], 'primary' => $p['primary']->id, 'secondaries' => array_map(fn ($f) => $f->id, $p['secondaries']), 'vips' => $p['vips']], $r['pairs']), 'errors' => $r['errors']];
+        });
+        $byId = $free->keyBy('id');
+        $detected = collect($found['pairs'])->filter(fn ($p) => isset($byId[$p['primary']]) && collect($p['secondaries'])->every(fn ($id) => isset($byId[$id])))
+            ->map(fn ($p) => $p + ['primaryFw' => $byId[$p['primary']], 'secondaryFws' => collect($p['secondaries'])->map(fn ($id) => $byId[$id])])->values();
+
         return view('ha.index', [
+            'detected' => $detected,
+            'detectErrors' => $found['errors'],
             'company' => $company,
             'clusters' => $clusters,
             'firewalls' => Firewall::where('company_id', $company->id)->orderBy('name')->get(),

@@ -56,6 +56,79 @@ class VpnHa
     }
 
     /**
+     * Find HA pairs that already exist on the firewalls: pfSense firewalls that share a CARP VIP (same address and
+     * VHID) are nodes of one pair. The node that is MASTER for most VIPs is suggested as the primary.
+     *
+     * @param \Illuminate\Support\Collection<int, Firewall> $firewalls
+     * @return array{pairs: array<int, array{name: string, primary: Firewall, secondaries: Firewall[], vips: string[]}>, errors: string[]}
+     */
+    public static function detect($firewalls): array
+    {
+        $vips = [];
+        $errors = [];
+        foreach ($firewalls as $fw) {
+            if (!$fw->isPfSense()) {
+                continue;
+            }
+            try {
+                $vips[$fw->id] = self::carpVips($fw);
+            } catch (\Throwable $e) {
+                $errors[] = "{$fw->name}: " . $e->getMessage();
+            }
+        }
+        // Group firewalls that share a CARP VIP (union-find on "address/vhid").
+        $parent = [];
+        $find = function ($x) use (&$parent, &$find) {
+            return $parent[$x] === $x ? $x : ($parent[$x] = $find($parent[$x]));
+        };
+        $owner = [];
+        foreach ($vips as $id => $list) {
+            $parent[$id] ??= $id;
+            foreach ($list as $v) {
+                $key = $v['address'] . '/' . ($v['vhid'] ?? '');
+                if (isset($owner[$key])) {
+                    $parent[$find($id)] = $find($owner[$key]);
+                } else {
+                    $owner[$key] = $id;
+                }
+            }
+        }
+        $groups = [];
+        foreach (array_keys($vips) as $id) {
+            $groups[$find($id)][] = $id;
+        }
+        $byId = $firewalls->keyBy('id');
+        $pairs = [];
+        foreach ($groups as $ids) {
+            if (count($ids) < 2) {
+                continue;
+            }
+            $masters = collect($ids)->mapWithKeys(fn ($id) => [$id => collect($vips[$id])->where('status', 'master')->count()]);
+            $primaryId = $masters->sortDesc()->keys()->first();
+            $names = collect($ids)->map(fn ($id) => $byId[$id]->name);
+            $prefix = (string) $names->reduce(function ($carry, $n) {
+                if ($carry === null) {
+                    return $n;
+                }
+                $i = 0;
+                while ($i < min(strlen($carry), strlen($n)) && strcasecmp($carry[$i], $n[$i]) === 0) {
+                    $i++;
+                }
+                return substr($carry, 0, $i);
+            });
+            $prefix = trim($prefix, " -_.");
+            $shared = collect($vips[$primaryId])->filter(fn ($v) => collect($ids)->every(fn ($id) => collect($vips[$id])->contains(fn ($o) => $o['address'] === $v['address'] && $o['vhid'] === $v['vhid'])));
+            $pairs[] = [
+                'name' => strlen($prefix) >= 2 ? "{$prefix} HA" : $byId[$primaryId]->name . ' HA',
+                'primary' => $byId[$primaryId],
+                'secondaries' => collect($ids)->reject(fn ($id) => $id === $primaryId)->map(fn ($id) => $byId[$id])->values()->all(),
+                'vips' => $shared->map(fn ($v) => "{$v['address']} (" . strtoupper($v['interface']) . ')')->values()->all(),
+            ];
+        }
+        return ['pairs' => $pairs, 'errors' => $errors];
+    }
+
+    /**
      * What each node of a pair looks like: CARP VIPs and their state, the CFBTEL VPN tunnel, and warnings.
      *
      * @return array{nodes: array<int, array>, wan_vips: string[], warnings: string[]}

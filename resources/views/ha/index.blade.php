@@ -28,6 +28,35 @@
                 <p class="text-sm text-gray-600 dark:text-gray-300">Tell PFCentral which pfSense firewalls of {{ $company->name }} run as a high availability pair (CARP): one <strong>primary</strong> and one or more <strong>secondaries</strong>. The VPN then builds the same WireGuard tunnel, with the same key and devices, on every node, so devices keep working when the other node takes over. pfSense's own config sync doesn't include WireGuard, so PFCentral writes it to each node itself. Nothing on the firewalls changes when you save a pair here.</p>
             </div>
 
+            @if($detected->isNotEmpty() || $detectErrors)
+                <div class="{{ $card }} border-2 border-indigo-200 dark:border-indigo-800">
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h3 class="text-lg font-bold">Found on the firewalls</h3>
+                            <p class="text-sm text-gray-500">These firewalls already run as HA pairs: they share CARP virtual IPs. The node that is MASTER is suggested as the primary.</p>
+                        </div>
+                        <a href="{{ route('ha.index', [$company, 'detect' => 'again']) }}" class="{{ $btn2 }}">Look again</a>
+                    </div>
+                    @foreach($detected as $d)
+                        <div class="mt-4 p-4 rounded border border-gray-200 dark:border-gray-700">
+                            <p class="text-sm"><strong>{{ $d['primaryFw']->name }}</strong> (primary, MASTER) + {{ $d['secondaryFws']->pluck('name')->join(', ') }}</p>
+                            <p class="text-xs text-gray-500 mt-1">Shared CARP VIPs: {{ implode(', ', $d['vips']) }}</p>
+                            @if($canManage)
+                                <form method="POST" action="{{ route('ha.store', $company) }}" class="mt-3 flex flex-wrap items-end gap-2">@csrf
+                                    <input type="hidden" name="primary" value="{{ $d['primary'] }}">
+                                    @foreach($d['secondaries'] as $sid)<input type="hidden" name="secondaries[]" value="{{ $sid }}">@endforeach
+                                    <label class="{{ $label }}">Name<input name="name" value="{{ $d['name'] }}" maxlength="80" class="{{ $input }}" required></label>
+                                    <button class="{{ $btn }}">Save this pair</button>
+                                </form>
+                            @endif
+                        </div>
+                    @endforeach
+                    @if($detectErrors)
+                        <p class="mt-3 text-xs text-yellow-700 dark:text-yellow-400">Couldn't read: {{ implode('; ', $detectErrors) }}</p>
+                    @endif
+                </div>
+            @endif
+
             @if($checked)
                 @php $res = $checked['result']; @endphp
                 <div class="{{ $card }}">

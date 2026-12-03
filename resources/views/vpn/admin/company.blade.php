@@ -100,7 +100,7 @@
             {{-- 2. Firewalls --}}
             <div class="{{ $card }}">
                 <h3 class="text-lg font-bold mb-3">2. Firewalls</h3>
-                <p class="text-xs text-gray-500 mb-3">Firewalls in a high availability pair (CARP) share one VPN with the same tunnel and key on every node. <a href="{{ route('ha.index', $company) }}" class="text-indigo-600 dark:text-indigo-400 underline">Manage HA pairs</a></p>
+                <p class="text-xs text-gray-500 mb-3">Firewalls in a high availability pair (CARP) share one VPN with the same tunnel and key on every node. PFCentral finds pairs that already run on the firewalls (shared CARP VIPs). <a href="{{ route('ha.index', $company) }}" class="text-indigo-600 dark:text-indigo-400 underline">HA pairs</a></p>
                 @php
                     $inPair = $clusters->flatMap(fn ($c) => $c->members->pluck('firewall_id'))->flip();
                     $rows = $clusters->map(fn ($c) => ['cluster' => $c, 'fw' => $c->primaryFirewall()])->filter(fn ($r) => $r['fw'])
